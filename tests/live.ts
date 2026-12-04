@@ -1,10 +1,25 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { transport } from "./transport.ts";
 import { fundTestWallet } from "./faucet.ts";
 
 const site = process.env.LESSONFARE_TEST_URL ?? "https://lessonfare.geiser.cloud";
 const directory = "test-results/live";
+const fixtureFolder = process.env.LESSONFARE_FIXTURE_DIR;
+type VirtualCredential = {
+  credentialId: string;
+  isResidentCredential: boolean;
+  rpId?: string;
+  privateKey: string;
+  userHandle?: string;
+  signCount: number;
+};
+type SavedBrowser = {
+  storage: Awaited<ReturnType<BrowserContext["storageState"]>>;
+  credentials: VirtualCredential[];
+};
+const saveBrowserFixtures: (() => Promise<void>)[] = [];
 const proxyHosts = [new URL(site).hostname, "fiber-hub.geiser.cloud", "testnet.ckbapp.dev"];
 const tutorTransport = await transport(proxyHosts);
 const studentTransport = await transport(proxyHosts);
@@ -18,19 +33,23 @@ const browser = await chromium.launch({
   ],
 });
 
-async function open(proxy: Awaited<ReturnType<typeof transport>>): Promise<{
+async function open(role: "tutor" | "student", proxy: Awaited<ReturnType<typeof transport>>): Promise<{
   context: BrowserContext;
   page: Page;
   preFunding?: Promise<void>;
 }> {
+  const statePath = fixtureFolder ? join(fixtureFolder, role + ".json") : undefined;
+  const stateFile = statePath ? Bun.file(statePath) : null;
+  const saved = stateFile && await stateFile.exists() ? await stateFile.json() as SavedBrowser : undefined;
   const context = await browser.newContext({
+    storageState: saved?.storage,
     permissions: ["camera", "microphone"],
     proxy: drops ? { server: proxy.url } : undefined,
   });
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
     protocol: "ctap2",
     ctap2Version: "ctap2_1",
     transport: "internal",
@@ -40,6 +59,19 @@ async function open(proxy: Awaited<ReturnType<typeof transport>>): Promise<{
     hasPrf: true,
     automaticPresenceSimulation: true,
   } });
+  for (const credential of saved?.credentials ?? []) {
+    await cdp.send("WebAuthn.addCredential", { authenticatorId, credential });
+  }
+  if (statePath && fixtureFolder) {
+    saveBrowserFixtures.push(async () => {
+      const { credentials } = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
+      if (!credentials.length) return;
+      await mkdir(fixtureFolder, { recursive: true, mode: 0o700 });
+      const storage = await context.storageState({ indexedDB: true });
+      // Keep virtual test credentials on this test machine with owner-only access.
+      await writeFile(statePath, JSON.stringify({ credentials, storage }), { mode: 0o600 });
+    });
+  }
   page.on("pageerror", error => console.error(error.message));
   const diagnostics = new Set<string>();
   page.on("console", message => {
@@ -90,7 +122,7 @@ async function cashOut(page: Page) {
 
 try {
   await mkdir(directory, { recursive: true });
-  const tutor = await open(tutorTransport);
+  const tutor = await open("tutor", tutorTransport);
   await tutor.page.goto(site);
   if (!await tutor.page.evaluate(() => crossOriginIsolated)) throw new Error("Cross-origin isolation is disabled");
   await tutor.page.getByRole("link", { name: "I teach" }).click();
@@ -109,7 +141,7 @@ try {
     await cashOut(tutor.page);
     await tutor.page.screenshot({ path: directory + "/cash-out.png" });
   } else {
-    const student = await open(studentTransport);
+    const student = await open("student", studentTransport);
     await student.page.goto(link);
     await student.page.getByLabel("Your display name").fill("Ada");
     await student.page.getByRole("button", { name: "Continue with passkey" }).click();
@@ -203,6 +235,7 @@ try {
   }
   throw error;
 } finally {
+  for (const save of saveBrowserFixtures) await save().catch(() => undefined);
   await browser.close();
   studentTransport.close();
   tutorTransport.close();

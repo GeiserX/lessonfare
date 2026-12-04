@@ -19,6 +19,7 @@ export type Channel = {
   local_shutdown_script?: unknown;
   shutdown_transaction_hash?: string;
   channel_outpoint?: string;
+  failure_detail?: string | null;
   tlc_fee_proportional_millionths: string;
   tlc_expiry_delta: string;
 };

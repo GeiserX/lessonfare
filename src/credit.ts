@@ -76,16 +76,29 @@ export async function requestChannel(account: Account, ip: string) {
     const pending = db.query<{ id: string; created_at: number }, [string]>(
       "SELECT id, created_at FROM opening WHERE pubkey = ?",
     ).get(account.pubkey);
-    const failed = pending && channels.some(channel =>
+    const latestFailure = pending && channels.find(channel =>
       Number(channel.created_at) >= pending.created_at - 3_000 &&
       /FUNDING_ABORTED/i.test(channel.state.state_flags ?? ""));
-    if (pending && !failed && Date.now() - pending.created_at < 180_000) {
-      return { phase: "accept", temporaryId: pending.id, closed };
+    if (latestFailure?.failure_detail?.includes("capacity not enough")) {
+      throw new CreditError("Demo payment accounts are busy. Try again in a few minutes.");
     }
 
     const negotiating = channels.find(channel => /awaiting|negotiating|funding|signing/i.test(
       channel.state.state_name,
     ));
+    const unsigned = negotiating && !negotiating.channel_outpoint &&
+      ["NegotiatingFunding", "CollaboratingFundingTx"].includes(negotiating.state.state_name);
+    if (unsigned && Date.now() - Number(negotiating.created_at) >= 75_000) {
+      // The peer stopped before funding signatures. Keep submitted funding
+      // transactions intact and retry only the negotiation that cannot finish.
+      await hubRpc("abandon_channel", { channel_id: negotiating.channel_id });
+      db.query("DELETE FROM opening WHERE pubkey = ?").run(account.pubkey);
+      return { phase: "connecting", closed };
+    }
+
+    if (pending && !latestFailure && Date.now() - pending.created_at < 180_000) {
+      return { phase: "accept", temporaryId: pending.id, closed };
+    }
     if (negotiating) return { phase: "opening", closed };
 
     if (pending) {
