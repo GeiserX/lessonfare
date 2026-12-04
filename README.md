@@ -22,7 +22,7 @@ sides yourself. Each profile needs its own passkey.
 
 ![A live demo lesson and its payment meter](docs/evidence/hosted/call.png)
 
-[Landing page](docs/evidence/hosted/landing.png) · [Payment account setup](docs/evidence/hosted/account-setup.png)
+[Landing page](docs/evidence/hosted/landing.png) · [Payment account setup](docs/evidence/hosted/account-setup.png) · [Shared receipt](docs/evidence/hosted/receipt.png)
 
 ## What the demo runs
 

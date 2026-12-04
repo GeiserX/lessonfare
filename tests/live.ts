@@ -215,7 +215,10 @@ try {
   await tutor.page.locator("#share-link").waitFor({ timeout: 45_000 });
   const link = await tutor.page.locator("#share-link").inputValue();
   console.log("tutor link created", link);
-  if (recordDir) await tutor.page.screenshot({ path: join(recordDir, "tutor-link.png") });
+  if (recordDir) {
+    await tutor.page.screenshot({ path: join(recordDir, "tutor-link.png") });
+    await writeFile(join(recordDir, "lesson-link.txt"), link + "\n");
+  }
   await tutor.preFunding;
   await tutor.page.getByRole("checkbox", { name: "I'm available now" }).check();
   await awaitText(tutor.page, "#progress", "available for a lesson", 190_000);

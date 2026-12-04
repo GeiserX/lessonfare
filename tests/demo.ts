@@ -76,20 +76,24 @@ async function channelStates() {
     .map(({ pubkey, channel_id, state, is_public }) => ({ pubkey, channel_id, state, is_public }));
 }
 
+async function openTutorCard() {
+  await page.getByRole("link", { name: "Try a demo lesson" }).click();
+  const heading = page.getByRole("heading", { name: "LessonFare demo tutor", exact: true });
+  const deadline = Date.now() + 90_000;
+  while (!await heading.isVisible() && Date.now() < deadline) {
+    const again = page.getByRole("button", { name: "Check again", exact: true });
+    if (await again.isVisible()) await again.click();
+    await sleep(2_000);
+  }
+  await heading.waitFor({ timeout: 5_000 });
+}
+
 try {
   await page.goto(site, { waitUntil: "domcontentloaded" }).catch(async error => {
     if (!await page.getByRole("link", { name: "Try a demo lesson" }).isVisible().catch(() => false)) throw error;
   });
   await page.screenshot({ path: directory + "/landing.png" });
-  await page.getByRole("link", { name: "Try a demo lesson" }).click();
-  const tutorHeading = page.getByRole("heading", { name: "LessonFare demo tutor", exact: true });
-  const tutorDeadline = Date.now() + 90_000;
-  while (!await tutorHeading.isVisible() && Date.now() < tutorDeadline) {
-    const again = page.getByRole("button", { name: "Check again", exact: true });
-    if (await again.isVisible()) await again.click();
-    await sleep(2_000);
-  }
-  await tutorHeading.waitFor({ timeout: 5_000 });
+  await openTutorCard();
   await page.getByLabel("Your display name").fill("Ada");
   const started = Date.now();
   await page.getByRole("button", { name: "Continue with passkey" }).click();
@@ -194,6 +198,20 @@ try {
   await page.screenshot({ path: directory + "/receipt.png" });
   console.log("One-browser demo receipt", page.url());
   await writeFile(directory + "/receipt.json", JSON.stringify({ url: page.url(), pubkey }, null, 2) + "\n");
+  if (process.env.LESSONFARE_WARM_REPEAT === "1") {
+    await page.getByRole("link", { name: "Back to LessonFare" }).click();
+    await openTutorCard();
+    await page.getByLabel("Your display name").fill("Ada");
+    const warmStarted = Date.now();
+    await page.getByRole("button", { name: "Continue with passkey" }).click();
+    await page.getByRole("button", { name: /^(Get 10 test CKB and request lesson|Request lesson)$/i }).click({ timeout: 60_000 });
+    await meter(page, "Payments live", 45_000);
+    const elapsedMs = Date.now() - warmStarted;
+    console.log("Returning student reached first payment", { elapsedMs });
+    await writeFile(directory + "/returning.json", JSON.stringify({ elapsedMs }, null, 2) + "\n");
+    await page.getByRole("button", { name: "End lesson" }).click();
+    await page.waitForURL("**/r/*");
+  }
 } catch (error) {
   console.log("One-browser demo state", await page.locator("main").innerText({ timeout: 2_000 }).catch(() => ""));
   await page.screenshot({ path: directory + "/failed.png" }).catch(() => undefined);

@@ -182,3 +182,24 @@ paid time settled in 30.4 seconds of wall time, or 98.7%. The browser
 reported no waiting states in that interval. The hub also verified the
 first seven payments.
 [Cadence data](evidence/hosted/cadence.json)
+
+## Network detachment rehearsal on December 4
+
+The test host detached the student container from its Docker network 20
+times. The test included seven 5-second cuts, seven 15-second cuts and
+six 30-second cuts. The student received zero video bytes after each
+pause and before each restore.
+
+The student UI paused in 88 to 530 ms. Video and the meter resumed in
+3.23 to 13.95 seconds after restore. The first new payment settled in
+3.91 to 19.26 seconds. All 20 cuts recovered. The original channels
+remained ready. The receipt has 23 hub-confirmed payments and zero
+pending payments.
+[Cut data](evidence/hosted/rehearsal-20-cuts.json)
+[Paused call](evidence/hosted/connection-lost.png)
+[Shared receipt](https://lessonfare.geiser.cloud/r/57432229-7400-4bc4-bab1-bc3151ab8b16)
+
+A separate 15-second tutor cut paused the student's display in 1.97
+seconds. The call resumed and both browsers opened the same receipt
+with three hub-confirmed payments.
+[Tutor-cut receipt](https://lessonfare.geiser.cloud/r/51d93a93-70bf-4544-824b-c408d1a0d324)
