@@ -14,6 +14,12 @@ export const amountText = (units: number) => (units / BASE).toLocaleString("en",
   maximumFractionDigits: units < BASE ? 4 : 2,
 }) + " CKB";
 
+export function rateText(units: number, interval: "min" | "hour") {
+  const reference = units / BASE * .0009;
+  const dollars = reference < .0001 ? "<$0.0001" : "≈$" + reference.toPrecision(2);
+  return amountText(units) + "/" + interval + " · " + dollars + "/" + interval;
+}
+
 export function duration(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1_000));
   return String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");

@@ -1,5 +1,5 @@
 import { ccc } from "@ckb-ccc/core";
-import { hex, DEMO_AMOUNT, HUB_KEY, type HopHint } from "./protocol.ts";
+import { CKB_RPC, CKB_RPC_FALLBACK, hex, DEMO_AMOUNT, HUB_KEY, type HopHint } from "./protocol.ts";
 
 const RPC = "http://127.0.0.1:8227";
 const SHA = /^0x[a-f0-9]{64}$/;
@@ -30,7 +30,7 @@ export type Channel = {
 
 export type Funding = Awaited<ReturnType<typeof prepareFunding>>;
 
-const chain = new ccc.ClientPublicTestnet({ url: "https://testnet.ckbapp.dev/" });
+const chain = new ccc.ClientPublicTestnet({ url: CKB_RPC, fallbacks: [CKB_RPC_FALLBACK] });
 const treasuryFile = process.env.LESSONFARE_TREASURY_FILE;
 const treasuryKey = treasuryFile ? "0x" + (await Bun.file(treasuryFile).text()).trim() : undefined;
 const treasury = treasuryKey ? new ccc.SignerCkbPrivateKey(chain, treasuryKey) : null;
@@ -70,9 +70,19 @@ export async function channelsFor(pubkey: string) {
 }
 
 export async function routeTo(pubkey: string): Promise<HopHint | null> {
-  const channel = (await channelsFor(pubkey)).find(row =>
-    row.state.state_name === "ChannelReady" && row.channel_outpoint);
-  if (!channel?.channel_outpoint) return null;
+  const [channels, { peers }] = await Promise.all([
+    channelsFor(pubkey),
+    hubRpc<{ peers: { pubkey: string }[] }>("list_peers"),
+  ]);
+  const peerReady = peers.some(peer => peer.pubkey === pubkey);
+  const channel = channels.find(row => row.state.state_name === "ChannelReady" && row.enabled && row.channel_outpoint);
+  if (!peerReady || !channel?.channel_outpoint) {
+    console.info("LessonFare tutor route unavailable", {
+      peer: pubkey.slice(0, 12), connected: peerReady,
+      channels: channels.map(row => ({ state: row.state.state_name, enabled: row.enabled })),
+    });
+    return null;
+  }
   return {
     pubkey: HUB_KEY,
     channel_outpoint: channel.channel_outpoint,
@@ -162,7 +172,7 @@ export function openChannel(pubkey: string) {
   return hubRpc<{ temporary_channel_id: string }>("open_channel", {
     pubkey,
     funding_amount: HUB_FUNDING,
-    public: true,
+    public: process.env.LESSONFARE_PRIVATE_CHANNELS !== "1",
     tlc_fee_proportional_millionths: "0x4e20",
   });
 }

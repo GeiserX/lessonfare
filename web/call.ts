@@ -1,6 +1,6 @@
-import { HEARTBEAT_MS, PAY_AHEAD_MS, STALE_AFTER_MS, TICK_MS } from "../src/heartbeat.ts";
+import { HEARTBEAT_MS, PAY_AHEAD_MS, PAYMENT_GRACE_MS, STALE_AFTER_MS, TICK_MS } from "../src/heartbeat.ts";
 import { feeLimit, type HopHint, type Invoice, type Lesson, type Role, hex, tickAmount } from "../src/protocol.ts";
-import { addCredit, amountText, api, channel, duration, ensureChannel, html, pause, type Signal, type Wallet } from "./client.ts";
+import { addCredit, amountText, api, channel, duration, ensureChannel, html, pause, rateText, type Signal, type Wallet } from "./client.ts";
 
 type Snapshot = { lesson: Lesson; peer: string; invoice: Invoice | null; connected: boolean; peerOnline: boolean; at: number };
 type Wire = { description?: RTCSessionDescriptionInit; ice?: RTCIceCandidateInit };
@@ -13,8 +13,11 @@ export class Call {
   private heartbeat = Number.NEGATIVE_INFINITY;
   private lease = Number.NEGATIVE_INFINITY;
   private remoteOnline = false;
+  private peerSeen = false;
+  private freeReconnectUntil = 0;
   private settleAfter = 0;
   private loop: number;
+  private paymentLoop: number;
   private rtcQueue = Promise.resolve();
   private pendingIce: RTCIceCandidateInit[] = [];
   private connecting = false;
@@ -64,7 +67,7 @@ export class Call {
             <p id="call-status" role="status" aria-live="polite">Connecting your lesson…</p>
             <span id="free-clock"></span>
           </div>
-          <dl><div><dt>Rate</dt><dd>${amountText(snapshot.lesson.rate)}/min</dd></div>
+          <dl><div><dt>Rate</dt><dd>${html(rateText(snapshot.lesson.rate, "min"))}</dd></div>
             <div><dt>Time paid</dt><dd id="paid-time">00:00</dd></div>
             <div><dt>${role === "student" ? "Spent" : "Earned"}</dt><dd id="paid-amount">0 CKB</dd></div>
             ${role === "student" ? '<div><dt>Balance left</dt><dd id="balance"></dd></div>' : ""}
@@ -113,6 +116,10 @@ export class Call {
     }
     if (role === "student") this.setData(this.connection.createDataChannel("lesson", { ordered: false, maxRetransmits: 0 }));
     this.loop = window.setInterval(() => this.beat(), HEARTBEAT_MS);
+    this.paymentLoop = window.setInterval(() => {
+      if (this.lifetime.signal.aborted || !this.socket.connected || !navigator.onLine) return;
+      if (!this.working && !this.sending && performance.now() >= this.nextAction) void this.advance();
+    }, 250);
     window.addEventListener("beforeunload", this.confirmExit);
     this.beat();
   }
@@ -165,7 +172,11 @@ export class Call {
 
   setLease(connected: boolean, peerOnline = false) {
     const now = performance.now();
-    if (peerOnline && !this.remoteOnline) this.settleAfter = now + 4_000;
+    if (peerOnline && !this.remoteOnline) {
+      if (this.peerSeen) this.freeReconnectUntil = now + 60_000;
+      this.peerSeen = true;
+      this.settleAfter = now + 750;
+    }
     if (!peerOnline) this.routeProbed = false;
     this.lease = connected ? now : Number.NEGATIVE_INFINITY;
     this.remoteOnline = peerOnline;
@@ -236,7 +247,7 @@ export class Call {
       const online = await this.wallet.hubConnected();
       const now = performance.now();
       if (online && now - this.walletBeat >= STALE_AFTER_MS) {
-        this.settleAfter = Math.max(this.settleAfter, now + 4_000);
+        this.settleAfter = Math.max(this.settleAfter, now + 750);
         this.routeProbed = false;
       }
       if (!online) this.routeProbed = false;
@@ -265,7 +276,6 @@ export class Call {
       void this.offer(this.began);
     }
     if (!this.connecting && performance.now() >= this.nextWalletCheck) void this.checkWallet();
-    if (!this.working && !this.sending && performance.now() >= this.nextAction) void this.advance();
   }
 
   private async offer(restart: boolean) {
@@ -308,7 +318,7 @@ export class Call {
   }
 
   private async advance() {
-    this.nextAction = performance.now() + 500;
+    this.nextAction = performance.now() + 250;
     if (!this.ready || !this.socket.connected) return;
     this.working = true;
     try {
@@ -346,16 +356,10 @@ export class Call {
         this.invoiceExpiryDelta = parsed.data.attrs.find(attr =>
           attr.final_htlc_minimum_expiry_delta)?.final_htlc_minimum_expiry_delta;
         if (!this.routeProbed) {
-          this.hopHint = null;
-          try {
-            await this.wallet.rpc("send_payment", { ...this.paymentParams(invoice), dry_run: true });
-          } catch (error) {
-            if (!/no path found|failed to build route/i.test(String(error))) throw error;
-            const { hint } = await api<{ hint: HopHint | null }>("lesson-route", { id: lesson.id });
-            if (!hint) throw error;
-            this.hopHint = hint;
-            await this.wallet.rpc("send_payment", { ...this.paymentParams(invoice), dry_run: true });
-          }
+          const { hint } = await api<{ hint: HopHint | null }>("lesson-route", { id: lesson.id });
+          if (!hint) throw new Error("The tutor's payment account is reconnecting.");
+          this.hopHint = hint;
+          await this.wallet.rpc("send_payment", { ...this.paymentParams(invoice), dry_run: true });
           this.routeProbed = true;
         }
         if (this.payable()) {
@@ -399,7 +403,7 @@ export class Call {
         this.send({ type: "paid", hash: invoice.hash, fee });
       } else if (/^failed$/i.test(payment.status)) {
         this.routeProbed = false;
-        this.settleAfter = performance.now() + 5_000;
+        this.settleAfter = performance.now() + 1_000;
         this.send({ type: "failed", hash: invoice.hash });
       }
       return;
@@ -418,8 +422,11 @@ export class Call {
     const free = lesson.freeLeftMs > 0;
     const timeLeft = this.paidTimeLeft();
     const covered = timeLeft > 0;
+    const grace = lesson.paidUntil > 0 && timeLeft > -PAYMENT_GRACE_MS;
+    if (lesson.paidTicks > this.seenPaid) this.freeReconnectUntil = 0;
+    const freeReconnect = performance.now() < this.freeReconnectUntil;
     const mediaOn = !this.ending && !lesson.paused && this.rtc() && this.socket.connected && this.remoteOnline &&
-      (free || timeLeft > -3_000 && lesson.paidUntil > 0);
+      (free || freeReconnect || grace);
     for (const track of this.media.getTracks()) {
       const toggle = this.el<HTMLButtonElement>(track.kind === "audio" ? "mic" : "cam");
       track.enabled = mediaOn && toggle.getAttribute("aria-pressed") !== "true";
@@ -428,7 +435,8 @@ export class Call {
     remote.muted = !mediaOn;
     const label = this.ending ? "Ending your lesson…" : lesson.paused ? "Paused for a break" : !this.rtc() || !this.socket.connected || !this.remoteOnline
       ? now - this.timerStarted < TICK_MS ? "Connecting your lesson…" : "Connection lost. Payments paused."
-      : free ? "Free minutes" : covered ? "Payments live"
+      : free ? "Free minutes" : covered || grace ? "Payments live"
+      : freeReconnect ? "Video restored. Payments are reconnecting."
       : this.recoveryRequested ? "Restoring your payment account…" : "Waiting for payment";
     if (this.status !== label) {
       this.status = label;
@@ -474,6 +482,7 @@ export class Call {
   stop() {
     this.lifetime.abort();
     window.clearInterval(this.loop);
+    window.clearInterval(this.paymentLoop);
     window.removeEventListener("beforeunload", this.confirmExit);
     this.connection.close();
     this.media.getTracks().forEach(track => track.stop());

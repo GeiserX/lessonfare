@@ -1,6 +1,6 @@
 import type { ServerWebSocket } from "bun";
-import { mayStartTick, PAY_AHEAD_MS, STALE_AFTER_MS, TICK_MS } from "./heartbeat.ts";
-import { HASH, hubRpc } from "./hub.ts";
+import { mayStartTick, PAY_AHEAD_MS, PAYMENT_GRACE_MS, STALE_AFTER_MS, TICK_MS } from "./heartbeat.ts";
+import { channelsFor, HASH, hubRpc } from "./hub.ts";
 import { tickAmount } from "./protocol.ts";
 import {
   type Account, type LessonRow, type TickRow, currentInvoice, db, findLesson, findTutor,
@@ -15,6 +15,7 @@ const hearts = new Map<string, Map<string, Beat>>();
 const latest = new Map<string, { at: number; free: boolean; pause: boolean; outageAt: number | null }>();
 const endAfterMs = 120_000;
 const pendingForMs = 180_000;
+const claims = new Set<string>();
 
 function send(key: string, value: object) {
   clients.get(key)?.send(JSON.stringify(value));
@@ -122,6 +123,7 @@ export function receipt(id: string) {
     ticks: ticksFor(id).filter(tick => tick.sent_at !== null).map(tick => ({
       hash: tick.hash, sentAt: tick.sent_at, amount: tick.amount, fee: tick.fee,
       paid: tick.paid_at !== null, received: tick.received_at !== null, failed: tick.abandoned === 2,
+      hubConfirmed: tick.hub_verified_at !== null,
     })),
   };
 }
@@ -143,6 +145,8 @@ function confirm(row: LessonRow, payer: boolean, msg: Record<string, unknown>) {
   if (payer && (typeof fee !== "number" || !Number.isSafeInteger(fee) ||
       fee < 0 || fee > Math.ceil(tick.amount * 0.025))) return;
   const now = Date.now();
+  const newlyConfirmed = payer ? tick.paid_at === null && tick.received_at !== null
+    : tick.received_at === null && tick.paid_at !== null;
 
   db.transaction(() => {
     if (payer && tick.paid_at === null) {
@@ -151,14 +155,47 @@ function confirm(row: LessonRow, payer: boolean, msg: Record<string, unknown>) {
     if (!payer && tick.received_at === null) {
       db.query("UPDATE tick SET received_at = ? WHERE hash = ?").run(now, tick.hash);
     }
-    const newlyConfirmed = payer ? tick.paid_at === null && tick.received_at !== null
-      : tick.received_at === null && tick.paid_at !== null;
     if (newlyConfirmed && row.stage === "active" && !tick.abandoned) {
-      db.query("UPDATE lesson SET paid_until = max(?, paid_until) + ? WHERE id = ?")
-        .run(row.paid_hold_at ?? now, TICK_MS, row.id);
+      const coversGrace = row.paid_hold_at === null && row.paid_until >= now - PAYMENT_GRACE_MS;
+      const startsAt = coversGrace ? row.paid_until : Math.max(row.paid_until, row.paid_hold_at ?? now);
+      db.query("UPDATE lesson SET paid_until = ? WHERE id = ?").run(startsAt + TICK_MS, row.id);
     }
   })();
+  if (newlyConfirmed) void verifyHub(row, tick).catch(error => {
+    console.warn("LessonFare hub confirmation unavailable", tick.hash, String(error));
+  });
   announce(findLesson(row.id)!);
+}
+
+async function verifyHub(row: LessonRow, tick: TickRow) {
+  if (!tick.witness_channel || !tick.witness_balance) return;
+  const channel = (await channelsFor(row.tutor_key)).find(item => item.channel_id === tick.witness_channel);
+  if (!channel || BigInt(channel.local_balance) !== BigInt(tick.witness_balance) - BigInt(tick.amount)) return;
+  db.query("UPDATE tick SET hub_verified_at = ? WHERE hash = ?").run(Date.now(), tick.hash);
+}
+
+function canClaim(row: LessonRow, now: number) {
+  return row.free_left_ms <= 0 && row.paid_hold_at === null &&
+    row.paid_until <= now + PAY_AHEAD_MS && canPay(row, now);
+}
+
+async function claim(row: LessonRow, hash: unknown) {
+  if (typeof hash !== "string" || claims.has(row.id) || !canClaim(row, Date.now())) return;
+  const invoice = currentInvoice(row.id);
+  if (!invoice || invoice.hash !== hash || invoice.sent) return;
+  claims.add(row.id);
+  try {
+    const channel = (await channelsFor(row.tutor_key)).find(item => item.state.state_name === "ChannelReady" && item.enabled);
+    const latest = findLesson(row.id);
+    const now = Date.now();
+    if (!channel || !latest || !canClaim(latest, now) || currentInvoice(row.id)?.hash !== hash) return;
+    db.query("UPDATE tick SET sent_at = ?, witness_channel = ?, witness_balance = ? WHERE hash = ? AND sent_at IS NULL")
+      .run(now, channel.channel_id, channel.local_balance, hash);
+    send(latest.student_key, { type: "send", id: latest.id, invoice });
+    announce(latest);
+  } finally {
+    claims.delete(row.id);
+  }
 }
 
 function submitInvoice(row: LessonRow, msg: Record<string, unknown>) {
@@ -261,14 +298,9 @@ export const signalling = {
         if (role === "tutor") submitInvoice(row, msg);
         break;
       case "claim": {
-        if (role !== "student" || !active || row.free_left_ms > 0 || !canPay(row, now) ||
-            row.paid_hold_at !== null || row.paid_until > now + PAY_AHEAD_MS) break;
-        const current = currentInvoice(row.id);
-        if (current && current.hash === msg.hash && !current.sent) {
-          db.query("UPDATE tick SET sent_at = ? WHERE hash = ?").run(now, current.hash);
-          send(key, { type: "send", id: row.id, invoice: current });
-          announce(row);
-        }
+        if (role === "student") void claim(row, msg.hash).catch(error => {
+          console.warn("LessonFare could not read the tutor balance before payment", String(error));
+        });
         break;
       }
       case "not-sent":
@@ -308,7 +340,7 @@ setInterval(() => {
     }
     const connected = canPay(row, now);
     const free = connected && row.free_left_ms > 0;
-    const paused = !free && (Boolean(row.paused) || !connected || row.paid_until <= now);
+    const paused = !free && (Boolean(row.paused) || !connected || row.paid_until + PAYMENT_GRACE_MS <= now);
     const prev = latest.get(row.id);
     const elapsed = prev ? Math.min(now - prev.at, 1_000) : 0;
     if (free && prev?.free) {

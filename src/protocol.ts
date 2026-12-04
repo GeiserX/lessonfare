@@ -2,6 +2,8 @@ export const BASE = 100_000_000;
 export const TICK_SECONDS = 5;
 export const FEE_RATE = 25;
 export const DEMO_AMOUNT = 10 * BASE;
+export const CKB_RPC = "https://testnet.ckbapp.dev/";
+export const CKB_RPC_FALLBACK = "https://testnet.ckb.dev/";
 export const HUB_KEY = "02af25104b8074615556d81f48be55f3f19a9073f69477c492c378cd012744cfa5";
 
 export type HopHint = {
@@ -39,6 +41,7 @@ export type Lesson = {
   endedAt: number | null;
   paidUntil: number;
   paidTicks: number;
+  hubConfirmedTicks: number;
   pendingTicks: number;
   paid: number;
   fee: number;

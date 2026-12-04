@@ -21,7 +21,7 @@ type SavedBrowser = {
   credentials: VirtualCredential[];
 };
 const saveBrowserFixtures: (() => Promise<void>)[] = [];
-const proxyHosts = [new URL(site).hostname, "fiber-hub.geiser.cloud", "testnet.ckbapp.dev"];
+const proxyHosts = [new URL(site).hostname, "fiber-hub.geiser.cloud", "testnet.ckbapp.dev", "testnet.ckb.dev"];
 const ingress = process.env.LESSONFARE_TEST_INGRESS;
 const overrides = ingress ? { [proxyHosts[0]]: ingress, [proxyHosts[1]]: ingress } : {};
 const tutorTransport = await transport(proxyHosts, overrides);

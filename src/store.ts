@@ -57,6 +57,9 @@ db.exec(`
     sent_at INTEGER,
     paid_at INTEGER,
     received_at INTEGER,
+    witness_channel TEXT,
+    witness_balance TEXT,
+    hub_verified_at INTEGER,
     abandoned INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS tick_lesson ON tick(lesson_id);
@@ -83,6 +86,10 @@ if (!accountColumns.some(column => column.name === "last_seen")) {
 const lessonColumns = db.query<{ name: string }, []>("PRAGMA table_info(lesson)").all();
 if (!lessonColumns.some(column => column.name === "paid_hold_at")) {
   db.exec("ALTER TABLE lesson ADD COLUMN paid_hold_at INTEGER");
+}
+const tickColumns = db.query<{ name: string }, []>("PRAGMA table_info(tick)").all();
+for (const [name, type] of [["witness_channel", "TEXT"], ["witness_balance", "TEXT"], ["hub_verified_at", "INTEGER"]]) {
+  if (!tickColumns.some(column => column.name === name)) db.exec(`ALTER TABLE tick ADD COLUMN ${name} ${type}`);
 }
 
 export type Account = {
@@ -126,6 +133,9 @@ export type TickRow = {
   sent_at: number | null;
   paid_at: number | null;
   received_at: number | null;
+  witness_channel: string | null;
+  witness_balance: string | null;
+  hub_verified_at: number | null;
   abandoned: number;
 };
 
@@ -151,7 +161,8 @@ export function roleFor(lesson: LessonRow, pubkey: string): Role | null {
 
 export function ticksFor(id: string) {
   return db.query<TickRow, [string]>(`
-    SELECT hash, address, amount, fee, sent_at, paid_at, received_at, abandoned
+    SELECT hash, address, amount, fee, sent_at, paid_at, received_at, abandoned,
+      witness_channel, witness_balance, hub_verified_at
     FROM tick WHERE lesson_id = ? ORDER BY rowid
   `).all(id);
 }
@@ -185,6 +196,7 @@ export function lessonView(lesson: LessonRow, now = Date.now()): Lesson {
       ? now + lesson.paid_until - lesson.paid_hold_at
       : lesson.paid_until,
     paidTicks: confirmed.length,
+    hubConfirmedTicks: confirmed.filter(tick => tick.hub_verified_at !== null).length,
     pendingTicks: ticks.filter(tick => tick.sent_at !== null && tick.abandoned !== 2 &&
       (tick.paid_at === null || tick.received_at === null)).length,
     paid: confirmed.reduce((total, tick) => total + tick.amount, 0),

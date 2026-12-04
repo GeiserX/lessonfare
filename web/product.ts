@@ -1,13 +1,13 @@
 import { BASE, TICK_SECONDS, type Invoice, type Lesson, type Role, type Tutor } from "../src/protocol.ts";
 import {
-  addCredit, amountText, api, ApiError, channel, duration, ensureChannel, html, pause, Signal, unlock, waitForHub, type Wallet,
+  addCredit, amountText, api, ApiError, channel, duration, ensureChannel, html, pause, rateText, Signal, unlock, waitForHub, type Wallet,
 } from "./client.ts";
 import { Call } from "./call.ts";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 type Message = Record<string, unknown>;
 type Snapshot = { lesson: Lesson; peer: string; invoice: Invoice | null; connected: boolean; peerOnline: boolean; at: number };
-type Tick = { hash: string; sentAt: number; amount: number; fee: number; paid: boolean; received: boolean; failed: boolean };
+type Tick = { hash: string; sentAt: number; amount: number; fee: number; paid: boolean; received: boolean; failed: boolean; hubConfirmed: boolean };
 let wallet: Wallet;
 let signingIn: ReturnType<typeof unlock> | undefined;
 let openingAccount: ReturnType<typeof ensureChannel> | undefined;
@@ -18,6 +18,14 @@ let call: Call | null = null;
 let setup: Promise<void> | null = null;
 let queuedSignals: Parameters<Call["receiveSignal"]>[0][] = [];
 let lastLesson: Lesson | null = null;
+
+function freeMinutes(minutes: number) {
+  return minutes + (minutes === 1 ? " free minute" : " free minutes");
+}
+
+function receiptDate(timestamp: number) {
+  return new Date(timestamp).toLocaleString(undefined, { timeZoneName: "short" });
+}
 
 function output(text: string) {
   const node = app.querySelector<HTMLElement>("#progress");
@@ -177,7 +185,7 @@ function waiting(lesson: Lesson, role: Role) {
   app.innerHTML = `
     <section class="panel stack">
       <h1>${role === "tutor" ? html(lesson.student) + " wants a lesson" : "Waiting for " + html(lesson.tutor)}</h1>
-      <p>${amountText(lesson.rate)} per minute${lesson.freeSeconds ? " · " + lesson.freeSeconds / 60 + " free minutes" : ""}</p>
+      <p>${amountText(lesson.rate)} per minute${lesson.freeSeconds ? " · " + freeMinutes(lesson.freeSeconds / 60) : ""}</p>
       <p id="progress" role="status">${role === "student" ? "Your tutor can accept the request when they are ready." : ""}</p>
       <div class="actions">
         ${role === "tutor" ? '<button class="button" id="accept">Accept lesson</button>' : ""}
@@ -297,7 +305,7 @@ function tutorHome(tutor: Tutor) {
   app.innerHTML = `
     <section class="panel stack">
       <h1>${html(tutor.name)}’s lessons</h1>
-      <p>${amountText(tutor.rate)} / min · ${amountText(tutor.rate * 60)} / hour</p>
+      <p>${html(rateText(tutor.rate, "min"))} · ${amountText(tutor.rate * 60)}/hour</p>
       <label>Your lesson link<input id="share-link" value="${html(url)}" readonly></label>
       <div class="actions">
         <button class="button secondary" id="copy">Copy link</button>
@@ -349,13 +357,57 @@ async function earnings(tutor: Tutor) {
     <section class="panel stack">
       <h1>Your earnings</h1>
       <dl><div><dt>Available earnings</dt><dd id="cash-balance">Checking…</dd></div>
+        <div><dt>Settled test CKB</dt><dd id="settled-balance">Checking…</dd></div>
         <div><dt>Today</dt><dd id="today">0 CKB</dd></div><div><dt>Past 7 days</dt><dd id="week">0 CKB</dd></div></dl>
       <p id="progress" role="status"></p>
       <div id="history"></div>
       <button class="button" id="cash" disabled>Cash out to your passkey account</button>
+      <details>
+        <summary>Send settled CKB to another address</summary>
+        <form class="stack" id="withdraw">
+          <p>After cash-out settles, you can send funds to any CKB testnet address.</p>
+          <label>Recipient’s testnet address<input name="destination" required maxlength="360" spellcheck="false" autocomplete="off"></label>
+          <label>Amount in test CKB<input name="amount" required type="text" inputmode="decimal" maxlength="20"></label>
+          <label class="switch"><input type="checkbox" name="sendAll"> Send all settled CKB after the network fee</label>
+          <button class="button secondary">Send test CKB</button>
+          <p id="withdraw-status" role="status"></p>
+        </form>
+      </details>
       <button class="quiet" id="back">Back to your tutor page</button>
     </section>`;
   app.querySelector("#back")?.addEventListener("click", () => tutorHome(tutor));
+  const settled = app.querySelector("#settled-balance")!;
+  async function refreshBalance() {
+    settled.textContent = await wallet.settledBalance().then(amountText, () => "Unavailable");
+  }
+  void refreshBalance();
+  const withdraw = app.querySelector<HTMLFormElement>("#withdraw")!;
+  const amountInput = withdraw.querySelector<HTMLInputElement>("[name=amount]")!;
+  const sendAll = withdraw.querySelector<HTMLInputElement>("[name=sendAll]")!;
+  sendAll.onchange = () => { amountInput.disabled = sendAll.checked; };
+  withdraw.onsubmit = async event => {
+    event.preventDefault();
+    const fields = new FormData(withdraw);
+    const destination = String(fields.get("destination")).trim();
+    const amount = sendAll.checked ? null : String(fields.get("amount")).trim();
+    if (!confirm(`Send ${amount === null ? "all settled test CKB after the network fee" : amount + " test CKB"} to ${destination}?`)) return;
+    const send = withdraw.querySelector<HTMLButtonElement>("button")!;
+    const status = withdraw.querySelector("#withdraw-status")!;
+    send.disabled = true;
+    status.textContent = "Submitting the transfer…";
+    try {
+      const hash = await wallet.sendOnChain(destination, amount);
+      if (!/^0x[a-f0-9]{64}$/.test(hash)) throw new Error("Could not read the transfer reference.");
+      status.innerHTML = `Transfer submitted. <a href="https://pudge.explorer.nervos.org/transaction/${hash}" target="_blank" rel="noopener noreferrer">Track transfer</a>`;
+      withdraw.reset();
+      amountInput.disabled = false;
+      void refreshBalance();
+    } catch (error) {
+      status.textContent = message(error);
+    } finally {
+      send.disabled = false;
+    }
+  };
   try {
     const { lessons } = await api<{ lessons: Lesson[] }>("earnings");
     output("Reconnecting your payment account…");
@@ -403,6 +455,7 @@ async function earnings(tutor: Tutor) {
           if (hash && /^0x[a-f0-9]{64}$/.test(hash)) {
             const progress = app.querySelector("#progress")!;
             progress.innerHTML = `Cash-out sent. <a href="https://pudge.explorer.nervos.org/transaction/${hash}" target="_blank" rel="noopener noreferrer">Track settlement</a>`;
+            void refreshBalance();
             break;
           }
         }
@@ -425,8 +478,9 @@ export async function tutorCard(handle: string) {
         ${tutor.photo ? `<img class="tutor-photo" src="${html(tutor.photo)}" width="112" height="112" alt="">` : ""}
         <h1>${html(tutor.name)}</h1>
         ${tutor.bio ? "<p>" + html(tutor.bio) + "</p>" : ""}
-        <p>${html(tutor.languages)} · ${amountText(tutor.rate)}/min · ${amountText(tutor.rate * 60)}/hour</p>
-        ${tutor.freeMinutes ? "<p>" + tutor.freeMinutes + " free minutes for new students.</p>" : ""}
+        <p>${html(tutor.languages)} · ${html(rateText(tutor.rate, "min"))} · ${amountText(tutor.rate * 60)}/hour</p>
+        <p class="small">USD estimate uses the mainnet CKB price as a reference. Test CKB has no cash value.</p>
+        ${tutor.freeMinutes ? "<p>" + freeMinutes(tutor.freeMinutes) + " for new students.</p>" : ""}
         <form id="booking" class="stack">
           <label>Your display name<input name="name" required maxlength="48" autocomplete="nickname"></label>
           <button class="button">${tutor.available ? "Continue with passkey" : "Check availability"}</button>
@@ -533,26 +587,27 @@ export async function demo() {
 export async function showReceipt(id: string) {
   try {
     const lesson = await api<Lesson & { ticks: Tick[] }>("receipt/" + id);
-    const start = lesson.startedAt ? new Date(lesson.startedAt).toLocaleString() : "Didn’t start";
+    const start = lesson.startedAt ? receiptDate(lesson.startedAt) : "Didn’t start";
     app.innerHTML = `
       <section class="panel stack receipt">
         <h1>Lesson receipt</h1>
         <p>${html(lesson.student)} with ${html(lesson.tutor)} · ${html(lesson.reason ?? "")}</p>
         <dl><div><dt>Started</dt><dd>${html(start)}</dd></div>
-          <div><dt>Ended</dt><dd>${html(lesson.endedAt ? new Date(lesson.endedAt).toLocaleString() : "")}</dd></div>
+          <div><dt>Ended</dt><dd>${html(lesson.endedAt ? receiptDate(lesson.endedAt) : "")}</dd></div>
           <div><dt>Time paid</dt><dd>${duration(lesson.paidTicks * TICK_SECONDS * 1_000)}</dd></div>
           <div><dt>Free time used</dt><dd>${duration(lesson.freeSeconds * 1_000 - lesson.freeLeftMs)}</dd></div>
           <div><dt>Time paused</dt><dd>${duration(lesson.pausedMs)}</dd></div>
-          <div><dt>Rate</dt><dd>${amountText(lesson.rate)}/min</dd></div>
+          <div><dt>Rate</dt><dd>${html(rateText(lesson.rate, "min"))}</dd></div>
           <div><dt>Paid to tutor</dt><dd>${amountText(lesson.paid)}</dd></div>
-          <div><dt>Routing fee</dt><dd>${amountText(lesson.fee)}</dd></div>
+          <div><dt>LessonFare fee (2%)</dt><dd>${amountText(lesson.fee)}</dd></div>
           <div><dt>Total spent</dt><dd>${amountText(lesson.paid + lesson.fee)}</dd></div>
         </dl>
         <p>Payments confirmed by both sides · ${lesson.paidTicks} of ${lesson.paidTicks + lesson.pendingTicks}</p>
+        ${lesson.hubConfirmedTicks ? `<p>Confirmed by the student, tutor and LessonFare hub · ${lesson.hubConfirmedTicks} of ${lesson.paidTicks}</p>` : ""}
         ${lesson.settlementPending ? "<p>An earlier payment account is still settling on the test network.</p>" : ""}
         ${lesson.ticks.length ? `<details><summary>Show payments</summary><ul class="ticks">${lesson.ticks.map(tick =>
-          `<li><strong>${amountText(tick.amount)}</strong> · ${tick.paid && tick.received ? "Confirmed" : tick.failed ? "Failed" : "Pending confirmation"}
-             <time>${html(new Date(tick.sentAt).toLocaleTimeString())}</time><code>${html(tick.hash)}</code></li>`).join("")}</ul></details>` : ""}
+          `<li><strong>${amountText(tick.amount)}</strong> · ${tick.hubConfirmed ? "Confirmed by all three" : tick.paid && tick.received ? "Confirmed by both sides" : tick.failed ? "Failed" : "Pending confirmation"}
+             <time>${html(receiptDate(tick.sentAt))}</time><code>${html(tick.hash)}</code></li>`).join("")}</ul></details>` : ""}
         <a href="/">Back to LessonFare</a>
       </section>`;
   } catch {

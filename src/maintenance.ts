@@ -51,6 +51,7 @@ type FaucetEvent = { attributes?: { txStatus?: string; createdAt?: string } };
 
 async function refillIfNeeded() {
   for (const { wallet, address, balance } of await fundingBalances()) {
+    console.info("LessonFare spendable CKB", { wallet, ckb: Number(balance / BigInt(BASE)) });
     if (balance >= low) continue;
     console.warn("LessonFare low CKB balance", { wallet, ckb: Number(balance / BigInt(BASE)), threshold: 5_000 });
     if (!(Date.now() < faucetUntil)) continue;

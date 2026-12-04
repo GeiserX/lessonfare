@@ -8,6 +8,10 @@ if (!directory) throw new Error("Set LESSONFARE_DEMO_STATE to a private local di
 await mkdir(directory, { recursive: true, mode: 0o700 });
 const state = join(directory, "browser.json");
 const file = Bun.file(state);
+const seedFile = join(directory, "demo-prf");
+const seed = await Bun.file(seedFile).exists() ? await Bun.file(seedFile).text()
+  : crypto.getRandomValues(new Uint8Array(32)).toHex();
+if (!await Bun.file(seedFile).exists()) await writeFile(seedFile, seed, { mode: 0o600, flag: "wx" });
 type VirtualCredential = { credentialId: string; isResidentCredential: boolean; privateKey: string; signCount: number };
 type Saved = { storage: Awaited<ReturnType<BrowserContext["storageState"]>>; credentials: VirtualCredential[] };
 const saved = await file.exists() ? await file.json() as Saved : undefined;
@@ -29,7 +33,25 @@ const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
 for (const credential of saved?.credentials ?? []) {
   await cdp.send("WebAuthn.addCredential", { authenticatorId, credential });
 }
-await page.addInitScript(() => {
+await page.addInitScript(({ origin, seed }) => {
+  if (location.origin !== origin) return;
+  // CDP exports the virtual credential and omits its PRF seed. Persist the
+  // demo tutor's testnet identity across browser restarts on this host.
+  const credentials = navigator.credentials;
+  function demoCredential<T>(original: (options?: T) => Promise<Credential | null>) {
+    return async (options?: T) => {
+      const result = await original(options);
+      if (result instanceof PublicKeyCredential) {
+        const extensions = result.getClientExtensionResults.bind(result);
+        result.getClientExtensionResults = () => ({
+          ...extensions(), prf: { enabled: true, results: { first: Uint8Array.fromHex(seed).buffer } },
+        });
+      }
+      return result;
+    };
+  }
+  credentials.create = demoCredential(credentials.create.bind(credentials));
+  credentials.get = demoCredential(credentials.get.bind(credentials));
   const realMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async options => {
     const stream = await realMedia({ audio: options?.audio, video: false });
@@ -38,20 +60,25 @@ await page.addInitScript(() => {
     canvas.width = 960;
     canvas.height = 540;
     const drawing = canvas.getContext("2d")!;
-    drawing.fillStyle = "#212620";
-    drawing.fillRect(0, 0, canvas.width, canvas.height);
-    drawing.fillStyle = "#dbefac";
-    drawing.font = "bold 56px system-ui";
-    drawing.fillText("LessonFare demo tutor", 84, 210);
-    drawing.fillStyle = "#f7f4e8";
-    drawing.font = "36px system-ui";
-    drawing.fillText("Practise a greeting in English.", 84, 284);
-    drawing.font = "26px system-ui";
-    drawing.fillText("This is an automated lesson.", 84, 408);
-    canvas.captureStream(8).getVideoTracks().forEach(track => stream.addTrack(track));
+    const video = canvas.captureStream(8).getVideoTracks()[0];
+    stream.addTrack(video);
+    const paint = () => {
+      drawing.fillStyle = "#212620";
+      drawing.fillRect(0, 0, canvas.width, canvas.height);
+      drawing.fillStyle = "#dbefac";
+      drawing.font = "bold 56px system-ui";
+      drawing.fillText("LessonFare demo tutor", 84, 210);
+      drawing.fillStyle = "#f7f4e8";
+      drawing.font = "36px system-ui";
+      drawing.fillText("Practise a greeting in English.", 84, 284);
+      drawing.font = "26px system-ui";
+      drawing.fillText("This is an automated lesson.", 84, 408);
+      if (video.readyState === "live") requestAnimationFrame(paint);
+    };
+    paint();
     return stream;
   };
-});
+}, { origin: new URL(site).origin, seed: seed.trim() });
 page.on("dialog", dialog => void dialog.accept());
 
 async function remember(page: Page) {
