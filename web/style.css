@@ -57,3 +57,30 @@ input, textarea, select { width: 100%; min-height: 2.8rem; border: 1px solid var
   .hero { grid-template-columns: 1fr; }
   .meter-preview { max-width: 26rem; }
 }
+[hidden] { display: none !important; }
+:disabled { cursor: wait; opacity: .55; }
+label { display: grid; gap: .4rem; font-weight: 600; }
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.switch { display: flex; align-items: center; gap: .6rem; }
+.switch input { width: 1.25rem; height: 1.25rem; min-height: 0; accent-color: var(--accent); }
+.panel .actions, .call .actions { margin-top: 0; }
+.call { width: min(100%, 67rem); margin-inline: auto; }
+.call h1 { font-size: clamp(2rem, 5vw, 4rem); }
+.videos { display: grid; grid-template-columns: 3fr 1fr; align-items: start; gap: .75rem; min-width: 0; }
+figure { margin: 0; min-width: 0; }
+video { display: block; width: 100%; background: #111411; aspect-ratio: 16/9; object-fit: cover; border-radius: .65rem; }
+figcaption { line-height: 1.8; color: var(--muted); }
+.meter { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; padding: 1rem; }
+.meter dl { margin-top: 0; }
+.receipt dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0; }
+.receipts, .ticks { padding-left: 1.25rem; }
+.receipts li { margin-bottom: .5rem; }
+.receipts li span { padding-left: .5rem; }
+.ticks li { margin-bottom: .75rem; }
+.ticks code { display: block; margin-top: .2rem; overflow-wrap: anywhere; }
+summary { cursor: pointer; }
+.small { font-size: .875rem; }
+@media (max-width: 500px) {
+  .videos { grid-template-columns: 1fr 1fr; }
+  .fields { grid-template-columns: 1fr; }
+}

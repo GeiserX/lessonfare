@@ -59,16 +59,10 @@ function join() {
   };
 }
 
-switch (location.pathname) {
-  case "/":
-    landing();
-    break;
-  case "/join":
-    join();
-    break;
-  case "/teach":
-    app.innerHTML = `<section class="panel stack"><h1>Teach on LessonFare</h1><p>Tutor sign-up opens when the first test lessons are ready.</p><a href="/">Back to LessonFare</a></section>`;
-    break;
-  default:
-    app.innerHTML = `<section class="panel stack"><h1>Lesson unavailable</h1><p>Check the link you received from your tutor.</p><a href="/join">Open a lesson link</a></section>`;
-}
+const path = location.pathname;
+if (path === "/") landing();
+else if (path === "/join") join();
+else if (path === "/teach") void import("./product.ts").then(product => product.teach());
+else if (/^\/t\/[a-z0-9-]+$/.test(path)) void import("./product.ts").then(product => product.tutorCard(path.slice(3)));
+else if (/^\/r\/[0-9a-f-]{36}$/.test(path)) void import("./product.ts").then(product => product.showReceipt(path.slice(3)));
+else app.innerHTML = `<section class="panel stack"><h1>Lesson unavailable</h1><p>Check the link you received from your tutor.</p><a href="/join">Open a lesson link</a></section>`;

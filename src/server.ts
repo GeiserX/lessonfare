@@ -1,4 +1,7 @@
 import { resolve } from "node:path";
+import { api, isSameOrigin, json } from "./api.ts";
+import { accountFor } from "./auth.ts";
+import { signalling, type SignalData } from "./lessons.ts";
 
 const dist = resolve(process.env.LESSONFARE_DIST ?? "dist");
 const headers = {
@@ -9,12 +12,33 @@ const headers = {
   "X-Content-Type-Options": "nosniff",
 };
 
-Bun.serve({
+Bun.serve<SignalData>({
   hostname: process.env.HOST ?? "127.0.0.1",
   port: Number(process.env.PORT ?? 8786),
-  async fetch(request) {
+  maxRequestBodySize: 16_384,
+  websocket: signalling,
+  async fetch(request, server) {
     const path = new URL(request.url).pathname;
     if (path === "/healthz") return Response.json({ ok: true }, { headers });
+    if (path === "/signal") {
+      const account = isSameOrigin(request) && accountFor(request);
+      if (!account) return json({ error: "Sign in to join a lesson." }, 401);
+      if (server.upgrade(request, { data: { key: account.pubkey } })) return;
+      return json({ error: "The lesson connection could not open." }, 400);
+    }
+    if (path.startsWith("/api/")) {
+      const ip = process.env.LESSONFARE_ORIGIN && request.headers.get("x-lessonfare-client-ip") ||
+        server.requestIP(request)?.address || "unknown";
+      let response;
+      try {
+        response = await api(request, path, ip);
+      } catch (error) {
+        console.error("Unexpected request error:", error instanceof Error ? error.message : "");
+        response = json({ error: "LessonFare could not complete that request. Try again shortly." }, 500);
+      }
+      for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
+      return response;
+    }
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method not allowed", { status: 405, headers });
     }

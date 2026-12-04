@@ -7,11 +7,14 @@
     "dev": "vite --host localhost",
     "build": "vite build && bun build src/server.ts --target=bun --outfile=dist/server.js",
     "start": "bun src/server.ts",
-    "check": "tsc --noEmit && bun test"
+    "check": "tsc --noEmit && bun test",
+    "test:outages": "vite build --config tests/outages/vite.config.ts && bun tests/outages/run.ts"
   },
   "dependencies": {
+    "@ckb-ccc/core": "1.24.0",
     "@fiber-pay/sdk": "0.3.3",
     "@nervosnetwork/fiber-js": "0.10.1",
+    "@noble/curves": "2.0.1",
     "yaml": "2.9.1"
   },
   "devDependencies": {

@@ -1,0 +1,128 @@
+import { ccc } from "@ckb-ccc/core";
+import { hex, DEMO_AMOUNT } from "./protocol.ts";
+
+const RPC = "http://127.0.0.1:8227";
+const SHA = /^0x[a-f0-9]{64}$/;
+export const PUBKEY = /^(02|03)[a-f0-9]{64}$/;
+export const HASH = SHA;
+const BROWSER_RESERVE = 100n * 100_000_000n;
+const GRANT = 120n * 100_000_000n;
+const HUB_FUNDING = "0xba43b7400";
+
+export type Channel = {
+  channel_id: string;
+  local_balance: string;
+  remote_balance: string;
+  state: { state_name: string; state_flags?: string };
+  local_shutdown_script?: unknown;
+  shutdown_transaction_hash?: string;
+  channel_outpoint?: string;
+};
+
+export type Funding = Awaited<ReturnType<typeof prepareFunding>>;
+
+const chain = new ccc.ClientPublicTestnet({ url: "https://testnet.ckbapp.dev/" });
+const treasuryFile = process.env.LESSONFARE_TREASURY_FILE;
+const treasuryKey = treasuryFile ? "0x" + (await Bun.file(treasuryFile).text()).trim() : undefined;
+const treasury = treasuryKey ? new ccc.SignerCkbPrivateKey(chain, treasuryKey) : null;
+
+export function fundingLock(pubkey: string) {
+  const lock = ccc.Script.from({
+    codeHash: "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8",
+    hashType: "type",
+    args: ccc.hashCkb("0x" + pubkey).slice(0, 42),
+  });
+  return lock;
+}
+
+export function addressFor(pubkey: string) {
+  return ccc.Address.fromScript(fundingLock(pubkey), chain).toString();
+}
+
+export async function hubRpc<T>(method: string, params?: object): Promise<T> {
+  const response = await fetch(RPC, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: params ? [params] : [] }),
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!response.ok) throw new Error("Payment service returned HTTP " + response.status);
+  const body = await response.json() as { result: T; error?: { message: string } };
+  if (body.error) throw new Error(body.error.message);
+  return body.result;
+}
+
+export async function channelsFor(pubkey: string) {
+  const reply = await hubRpc<{ channels: Channel[] }>("list_channels", {
+    pubkey,
+    include_closed: true,
+  });
+  return reply.channels;
+}
+
+export function prepareFunding(pubkey: string) {
+  return { pubkey, address: addressFor(pubkey), lock: fundingLock(pubkey) };
+}
+
+export function creditEnabled() {
+  return treasury !== null;
+}
+
+export async function needsGrant(funding: Funding) {
+  let balance = 0n;
+  for await (const input of chain.findCellsOnChain({
+    script: funding.lock,
+    scriptType: "lock",
+    scriptSearchMode: "exact",
+    filter: { outputDataLenRange: [0, 1] },
+  })) {
+    balance += input.cellOutput.capacity;
+    if (balance >= BROWSER_RESERVE + 1_000_000n) return false;
+  }
+  return true;
+}
+
+export async function grant(funding: Funding, saveBeforeBroadcast: (hash: string, tx: string) => void) {
+  if (!treasury) throw new Error("Demo credit is unavailable.");
+  const tx = ccc.Transaction.from({
+    outputs: [{ lock: funding.lock, capacity: GRANT }],
+    outputsData: ["0x"],
+  });
+  await tx.completeInputsByCapacity(treasury);
+  await tx.completeFeeBy(treasury, 1000n);
+  const signed = await treasury.signTransaction(tx);
+  const hash = signed.hash();
+  saveBeforeBroadcast(hash, JSON.stringify(signed, (_, value) =>
+    typeof value === "bigint" ? ("0x" + value.toString(16)) : value));
+  await chain.sendTransaction(signed);
+  return hash;
+}
+
+export async function rebroadcast(serialized: string) {
+  await chain.sendTransaction(ccc.Transaction.from(JSON.parse(serialized)));
+}
+
+export async function grantStatus(hash: string) {
+  const tx = await chain.getTransaction(hash);
+  return tx?.status;
+}
+
+export function openChannel(pubkey: string, tutor: boolean) {
+  return hubRpc<{ temporary_channel_id: string }>("open_channel", {
+    pubkey,
+    funding_amount: HUB_FUNDING,
+    public: true,
+    tlc_fee_proportional_millionths: tutor ? "0x4e20" : "0x3e8",
+  });
+}
+
+export function sendCredit(pubkey: string) {
+  return hubRpc<{ payment_hash: string }>("send_payment", {
+    target_pubkey: pubkey,
+    amount: hex(DEMO_AMOUNT),
+    keysend: true,
+    max_fee_rate: "0x19",
+    max_fee_amount: "0x3e8",
+    timeout: "0x4",
+  });
+}

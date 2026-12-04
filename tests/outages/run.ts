@@ -1,0 +1,358 @@
+import { createServer } from "node:http";
+import { type Socket } from "node:net";
+import { connect as connectTls } from "node:tls";
+import { promisify } from "node:util";
+import { execFile } from "node:child_process";
+import { performance } from "node:perf_hooks";
+import { join } from "node:path";
+import { chromium, type Page } from "playwright";
+import { HEARTBEAT_MS, mayStartTick, TICK_MS } from "../../src/heartbeat.ts";
+import type { BrowserWallet } from "../../web/fiber.ts";
+
+const ssh = promisify(execFile);
+const serverHost = process.env.LESSONFARE_HUB_SSH ?? "operator@fiber-host.example";
+const hubHost = "fiber-hub.geiser.cloud";
+const hubPeer = "QmUJ2vBhXKcwUKX2utNZBi9HYVPgFrhr8vxLNqp7UjuBtS";
+const hubKey = "02af25104b8074615556d81f48be55f3f19a9073f69477c492c378cd012744cfa5";
+const assetRoot = join(process.cwd(), "dist/outages");
+const readOutageFile = (name: string) => Bun.file(join(assetRoot, name));
+const amount = "0xf4240";
+const paymentLimit = { max_fee_rate: "0x19", max_fee_amount: "0x61a8", timeout: "0x4" };
+const sha = (value: unknown) => {
+  if (typeof value !== "string" || !/^0x[a-f0-9]{64}$/.test(value)) throw new Error("Invalid hash");
+  return value;
+};
+const pubkey = (value: string) => {
+  if (!/^(02|03)[a-f0-9]{64}$/.test(value)) throw new Error("Invalid test peer");
+  return value;
+};
+
+type Channel = {
+  channel_id: string;
+  state: { state_name: string; state_flags?: string };
+  offered_tlc_balance: string;
+  received_tlc_balance: string;
+};
+
+async function fnn<T>(...args: string[]) {
+  for (const arg of args) if (!/^[\w-]+$/.test(arg)) throw new Error("Unexpected CLI argument");
+  const { stdout } = await ssh(
+    "ssh",
+    ["-o", "BatchMode=yes", serverHost, "docker", "exec", "fiber-hub",
+      "fnn-cli", "--raw-data", "-o", "json", ...args],
+    { timeout: 12_000 },
+  );
+  return JSON.parse(stdout) as T;
+}
+
+function fiberRelay() {
+  const sockets = new Set<Socket>();
+  let available = true;
+  let connected = false;
+  const server = createServer();
+  server.on("upgrade", (request, socket: Socket, head) => {
+    if (!available) {
+      socket.destroy();
+      return;
+    }
+    const peer = connectTls({ host: hubHost, port: 443, servername: hubHost });
+    sockets.add(socket);
+    sockets.add(peer);
+    const close = () => {
+      connected = false;
+      sockets.delete(socket);
+      sockets.delete(peer);
+      socket.destroy();
+      peer.destroy();
+    };
+    socket.on("error", close).on("close", close);
+    peer.on("error", close).on("close", close);
+    peer.on("secureConnect", () => {
+      const headers = {
+        ...request.headers,
+        host: hubHost,
+      };
+      peer.write("GET / HTTP/1.1\r\n" + Object.entries(headers)
+        .map(([name, value]) => name + ": " + value).join("\r\n") + "\r\n\r\n");
+      if (head.length) peer.write(head);
+      socket.pipe(peer).pipe(socket);
+      connected = true;
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  return {
+    server,
+    cut() {
+      available = false;
+      connected = false;
+      for (const socket of sockets) socket.destroy();
+    },
+    restore() { available = true; },
+    connected: () => connected,
+    stop() {
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    },
+  };
+}
+
+async function waitFor<T>(fn: () => Promise<T | false>, maxMs = 180_000): Promise<T> {
+  const expires = performance.now() + maxMs;
+  do {
+    const result = await fn();
+    if (result !== false) return result;
+    await Bun.sleep(250);
+  } while (performance.now() < expires);
+  throw new Error("Timed out waiting for Fiber");
+}
+
+const web = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    const file = readOutageFile(path === "/" ? "tests/outages/index.html" : path);
+    if (!await file.exists()) return new Response(null, { status: 404 });
+    return new Response(file, { headers: {
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Cross-Origin-Embedder-Policy": "require-corp",
+    } });
+  },
+});
+
+const browser = await chromium.launch();
+const studentRelay = fiberRelay();
+const tutorRelay = fiberRelay();
+const relays = [studentRelay, tutorRelay];
+
+declare global { interface Window { wallet: Promise<BrowserWallet> } }
+async function rpc<T>(page: Page, method: string, params?: Record<string, unknown>): Promise<T> {
+  return page.evaluate(async ({ method, params }) => {
+    return (await window.wallet).rpc<T>(method, params);
+  }, { method, params });
+}
+
+async function open(relay: ReturnType<typeof fiberRelay>) {
+  if (!relay.server.listening) {
+    await new Promise<void>(resolve => relay.server.once("listening", resolve));
+  }
+  const address = relay.server.address();
+  if (!address || typeof address === "string") throw new Error("Relay unavailable");
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.on("pageerror", error => console.error("Browser", error.message));
+  page.on("console", message => {
+    if (message.type() === "error") console.error("Browser", message.text().slice(0, 350));
+  });
+  page.on("websocket", socket => console.log("WSS upgrade", socket.url()));
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal",
+      hasResidentKey: true, hasUserVerification: true, isUserVerified: true,
+      hasPrf: true, automaticPresenceSimulation: true,
+    },
+  });
+  const multiaddr = "/ip4/127.0.0.1/tcp/" + address.port + "/ws/p2p/" + hubPeer;
+  await page.goto("http://localhost:" + web.port + "/?hub=" + encodeURIComponent(multiaddr));
+  await page.getByRole("button").click();
+  await page.waitForFunction(() => Boolean(window.wallet), { timeout: 5000 });
+  const wallet = await page.evaluate(async () => {
+    const { pubkey, address } = await Promise.race([window.wallet, new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("Timed out starting the browser wallet")), 20_000))]);
+    return { pubkey, address };
+  });
+  console.log("wallet opened", wallet.pubkey);
+  return { page, ...wallet, multiaddr };
+}
+
+async function fund(address: string) {
+  const url = "https://faucet-api.nervos.org/claim_events";
+  let claimed = "";
+  return waitFor(async () => {
+    try {
+      const response = await fetch(url + "/" + address, { signal: AbortSignal.timeout(8000) });
+      if (!response.ok) return false;
+      const body = await response.json();
+      const events = body?.data ?? body?.claimEvents?.data ?? [];
+      const event = events.find((row: { id: string }) => !claimed || String(row.id) === claimed);
+      if (event?.attributes?.txStatus === "committed") return sha(event.attributes.txHash);
+      if (!event && !claimed) {
+        const claim = await fetch(url, {
+          method: "POST",
+          signal: AbortSignal.timeout(8000),
+          headers: { "Content-Type": "application/json", Origin: "https://faucet.nervos.org" },
+          body: JSON.stringify({ claim_event: { address_hash: address, amount: "10000" } }),
+        });
+        if (!claim.ok) return false;
+        const payload = await claim.json();
+        const id = payload?.data?.id ?? payload?.claimEvent?.data?.id ?? payload?.id;
+        if (/^\d+$/.test(id)) {
+          claimed = String(id);
+          console.log("faucet claim", claimed);
+        }
+      }
+    } catch (error) {
+      console.log("Retrying faucet:", (error as Error).message);
+    }
+    await Bun.sleep(2_750);
+    return false;
+  });
+}
+
+const getChannels = (key: string) => fnn<{ channels: Channel[] }>(
+  "channel", "list_channels", "--pubkey", pubkey(key), "--include-closed", "true",
+);
+
+async function ready(wallet: Awaited<ReturnType<typeof open>>, fee: string) {
+  const opened = await fnn<{ temporary_channel_id: string }>(
+    "channel", "open_channel", "--pubkey", pubkey(wallet.pubkey),
+    "--funding-amount", "50000000000", "--public", "true",
+    "--tlc-fee-proportional-millionths", fee,
+  );
+  await rpc(wallet.page, "accept_channel", {
+    temporary_channel_id: sha(opened.temporary_channel_id),
+    funding_amount: "0x2540be400",
+  });
+
+  return waitFor(async () => {
+    const local = await rpc<{ channels: Channel[] }>(wallet.page, "list_channels", { pubkey: hubKey });
+    const channel = (await getChannels(wallet.pubkey)).channels.find(channel =>
+      channel.state.state_name === "ChannelReady" &&
+      local.channels.some(candidate => candidate.channel_id === channel.channel_id &&
+        candidate.state.state_name === "ChannelReady"));
+    if (channel) return channel.channel_id;
+    await Bun.sleep(750);
+    return false;
+  });
+}
+
+async function send(page: Page, invoice: string) {
+  return rpc<{ payment_hash: string }>(page, "send_payment", {
+    invoice,
+    ...paymentLimit,
+  });
+}
+
+async function onePayment(student: Page, tutor: Page) {
+  const start = performance.now();
+  const preimage = "0x" + Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
+  const invoice = await rpc<{ invoice_address: string }>(tutor, "new_invoice", {
+    amount,
+    currency: "Fibt",
+    expiry: "0x258",
+    payment_preimage: preimage,
+  });
+  const { payment_hash } = await send(student, invoice.invoice_address);
+  const payment = await waitFor(async () => {
+    const status = await rpc<{ status: string; fee: string }>(student, "get_payment", { payment_hash });
+    return /^(created|inflight)$/i.test(status.status) ? false : status;
+  }, 4_800);
+  const received = await rpc<{ status: string }>(tutor, "get_invoice", { payment_hash });
+  return { hash: payment_hash, payer: payment.status, receiver: received.status,
+    fee: payment.fee, latencyMs: Math.round(performance.now() - start) };
+}
+
+async function startStudy() {
+  const student = await open(studentRelay);
+  await Bun.sleep(1000);
+  const tutor = await open(tutorRelay);
+  const funding = [await fund(student.address), await fund(tutor.address)];
+  console.log("funding", JSON.stringify(funding));
+  const studentChannel = await ready(student, "1000");
+  const tutorChannel = await ready(tutor, "20000");
+  console.log("channels", studentChannel, tutorChannel);
+  const credit = await fnn<{ payment_hash: string }>(
+    "payment", "send_payment", "--target-pubkey", pubkey(student.pubkey),
+    "--amount", "1000000000", "--keysend", "true", "--max-fee-rate", "25",
+    "--max-fee-amount", "25000", "--timeout", "4",
+  );
+  await waitFor(async () => {
+    const result = await fnn<{ status: string }>("payment", "get_payment", "--payment-hash", sha(credit.payment_hash));
+    return /^success$/i.test(result.status) ? true : false;
+  }, 10_000);
+  await waitFor(async () => {
+    try {
+      await rpc(student.page, "send_payment", {
+        target_pubkey: tutor.pubkey, amount, keysend: true, dry_run: true, ...paymentLimit,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }, 45_000);
+
+  let studentBeat = performance.now();
+  let tutorBeat = studentBeat;
+  const beat = setInterval(() => {
+    const now = performance.now();
+    if (studentRelay.connected()) studentBeat = now;
+    if (tutorRelay.connected()) tutorBeat = now;
+  }, HEARTBEAT_MS);
+  const canPay = () => mayStartTick(performance.now(), studentBeat, tutorBeat,
+    studentRelay.connected() && tutorRelay.connected());
+  const samples = [];
+  try {
+    let settled = false;
+    for (let sample = 0; sample < 20; sample++) {
+      const duration = [5, 15, 30][sample % 3];
+      const dropped = sample % 2 ? tutor : student;
+      const relay = sample % 2 ? tutorRelay : studentRelay;
+      const channel = sample % 2 ? tutorChannel : studentChannel;
+      if (!canPay()) throw new Error("Positive control failed before cut");
+      const before = await onePayment(student.page, tutor.page);
+      if (!/^success$/i.test(before.payer) || !/^paid$/i.test(before.receiver)) {
+        throw new Error("Payment was not confirmed on both sides " + JSON.stringify(before));
+      }
+      const beforeCut = (await getChannels(dropped.pubkey)).channels.find(row => row.channel_id === channel);
+      if (!beforeCut) throw new Error("Test channel disappeared");
+      const noTlcInFlight = [beforeCut.offered_tlc_balance, beforeCut.received_tlc_balance]
+        .every(value => /^(0x)?0+$/.test(value));
+      if (!noTlcInFlight) throw new Error("Prior payment still in flight");
+      settled = true;
+      const start = performance.now();
+      relay.cut();
+      let blocked = 0;
+      for (let tickAt = 500; tickAt < duration * 1_000; tickAt += TICK_MS) {
+        await Bun.sleep(Math.max(0, start + tickAt - performance.now()));
+        if (canPay()) throw new Error("Gate permitted a payment during the cut");
+        blocked++;
+      }
+      await Bun.sleep(Math.max(0, start + duration * 1_000 - performance.now()));
+      relay.restore();
+      await rpc(dropped.page, "connect_peer", { address: dropped.multiaddr, save: true });
+      await waitFor(async () => canPay() ? true : false, 20_000);
+      const afterCut = (await getChannels(dropped.pubkey)).channels.find(row => row.channel_id === channel);
+      const after = await onePayment(student.page, tutor.page).catch(error => ({ error: String(error) }));
+      const result = {
+        sample: sample + 1, duration, dropped: dropped === student ? "student" : "tutor",
+        channel, noTlcInFlight, blocked, state: afterCut?.state, before, after,
+      };
+      samples.push(result);
+      console.log("sample", JSON.stringify(result));
+      await Bun.write("test-results/outages.json", JSON.stringify({ funding, samples }, null, 2) + "\n");
+      if (!("payer" in after) || !/^success$/i.test(after.payer) || !/^paid$/i.test(after.receiver)) break;
+    }
+    if (!settled || samples.length !== 20) throw new Error("Outage run stopped early");
+  } finally {
+    clearInterval(beat);
+    for (const [wallet, channel] of [[student, studentChannel], [tutor, tutorChannel]] as const) {
+      try {
+        await fnn("channel", "shutdown_channel", "--channel-id", sha(channel), "--fee-rate", "1000");
+        console.log("shutdown requested", pubkey(wallet.pubkey), channel);
+      } catch (error) {
+        console.error("shutdown", String(error));
+      }
+    }
+  }
+}
+
+try {
+  await Bun.$`mkdir -p test-results`;
+  await startStudy();
+} finally {
+  await browser.close();
+  relays.forEach(relay => relay.stop());
+  web.stop(true);
+}

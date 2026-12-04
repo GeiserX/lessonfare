@@ -1,0 +1,161 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  channelsFor, creditEnabled, grant, grantStatus, hubRpc, needsGrant, openChannel,
+  prepareFunding, rebroadcast, sendCredit,
+} from "./hub.ts";
+import { type Account, db, findTutor } from "./store.ts";
+
+const budget = {
+  initialGrantsPerAccount: 1,
+  recoveryGrantsPerAccount: 1,
+  topUpsPerAccountPerDay: 3,
+  grantsPerIpPerDay: 6,
+  creditsPerIpPerDay: 12,
+  grantsPerDay: 20,
+  creditsPerDay: 40,
+};
+let queue = Promise.resolve();
+
+type Kind = "initial" | "recovery" | "credit" | "topup";
+type Sponsor = { id: string; tx_hash: string | null; signed_tx: string | null; status: string };
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS opening (
+    pubkey TEXT PRIMARY KEY REFERENCES account(pubkey),
+    id TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+`);
+
+function reserve(account: Account, ip: string, kind: Kind) {
+  const now = Date.now();
+  const day = now - now % 86_400_000;
+  const ipHash = createHash("sha256").update(String(day) + ":" + ip).digest("hex");
+  const coins = kind === "initial" || kind === "recovery";
+  const total = db.query<{ total: number; source: number }, [string, number, number]>(`
+    SELECT count(*) AS total, coalesce(sum(CASE WHEN ip_hash=? THEN 1 ELSE 0 END), 0) AS source
+    FROM sponsor WHERE funded_at >= ? AND (kind IN ('initial', 'recovery')) = ?
+  `).get(ipHash, day, Number(coins))!;
+  const limit = {
+    initial: budget.initialGrantsPerAccount,
+    recovery: budget.recoveryGrantsPerAccount,
+    credit: 1,
+    topup: budget.topUpsPerAccountPerDay,
+  }[kind];
+
+  const previous = db.query<{ count: number }, [string, string, number]>(`
+    SELECT count(*) AS count FROM sponsor WHERE pubkey = ? AND kind = ? AND funded_at >= ?
+  `).get(account.pubkey, kind, kind === "topup" ? day : 0)!;
+  if (previous.count >= limit || total.total >= (coins ? budget.grantsPerDay : budget.creditsPerDay) ||
+      total.source >= (coins ? budget.grantsPerIpPerDay : budget.creditsPerIpPerDay)) {
+    throw new CreditError("Demo credit limit reached. Try again tomorrow.");
+  }
+
+  const id = randomUUID();
+  db.query("INSERT INTO sponsor(id, pubkey, ip_hash, kind, funded_at) VALUES (?, ?, ?, ?, ?)")
+    .run(id, account.pubkey, ipHash, kind, now);
+  return id;
+}
+
+export class CreditError extends Error {}
+
+export async function requestChannel(account: Account, ip: string) {
+  return serialized(async () => {
+    const channels = await channelsFor(account.pubkey);
+    const ready = channels.find(channel => channel.state.state_name === "ChannelReady");
+    const closed = channels.some(channel => /UNCOOPERATIVE|WAITING_ONCHAIN/i.test(
+      JSON.stringify(channel.state),
+    ));
+    if (ready) return { phase: "ready", closed, balance: Number(BigInt(ready.remote_balance)) };
+
+    const funding = prepareFunding(account.funding_key);
+    if (!creditEnabled()) throw new CreditError("New payment accounts are unavailable right now.");
+    const pending = db.query<{ id: string; created_at: number }, [string]>(
+      "SELECT id, created_at FROM opening WHERE pubkey = ?",
+    ).get(account.pubkey);
+    if (pending && Date.now() - pending.created_at < 180_000) {
+      return { phase: "accept", temporaryId: pending.id, closed };
+    }
+
+    const negotiating = channels.find(channel => /awaiting|negotiating|funding|signing/i.test(
+      channel.state.state_name,
+    ));
+    if (negotiating) return { phase: "opening", closed };
+
+    if (pending) {
+      await hubRpc("abandon_channel", { channel_id: pending.id }).catch(() => undefined);
+      db.query("DELETE FROM opening WHERE pubkey = ?").run(account.pubkey);
+    }
+
+    const existing = db.query<Sponsor, [string]>(`
+      SELECT id, tx_hash, signed_tx, status FROM sponsor WHERE pubkey = ?
+      AND kind IN ('initial', 'recovery') AND status IN ('reserved', 'broadcast')
+      ORDER BY funded_at DESC LIMIT 1
+    `).get(account.pubkey);
+    if (existing?.tx_hash) {
+      const status = await grantStatus(existing.tx_hash);
+      if (status !== "committed") {
+        if ((!status || status === "unknown") && existing.signed_tx) {
+          await rebroadcast(existing.signed_tx).catch(() => undefined);
+        }
+        return { phase: "funding", closed };
+      }
+      db.query("UPDATE sponsor SET status = 'complete', signed_tx = NULL WHERE id = ?").run(existing.id);
+    }
+
+    if (!await needsGrant(funding)) {
+      const result = await openChannel(account.pubkey, Boolean(findTutor(account.pubkey)));
+      db.query("INSERT INTO opening(pubkey, id, created_at) VALUES (?, ?, ?)")
+        .run(account.pubkey, result.temporary_channel_id, Date.now());
+      return { phase: "accept", temporaryId: result.temporary_channel_id, closed };
+    }
+
+    const id = existing?.id ?? reserve(account, ip, closed ? "recovery" : "initial");
+    await grant(funding, (hash, tx) => {
+      db.query("UPDATE sponsor SET tx_hash = ?, signed_tx = ?, status = 'broadcast' WHERE id = ?")
+        .run(hash, tx, id);
+    });
+    return { phase: "funding", closed };
+  });
+}
+
+export function requestCredit(account: Account, ip: string, topUp: boolean) {
+  return serialized(async () => {
+    const channel = (await channelsFor(account.pubkey)).find(row => row.state.state_name === "ChannelReady");
+    if (!channel) throw new CreditError("Wait for your payment account to finish opening.");
+    if (!creditEnabled()) throw new CreditError("Demo credit is unavailable right now.");
+    if (Number(channel.remote_balance) > 2 * 100_000_000) {
+      if (!topUp) return { phase: "complete" };
+      throw new CreditError("You can add demo credit when your balance falls below 2 CKB.");
+    }
+    const kind = topUp ? "topup" : "credit";
+    const latest = db.query<Sponsor, [string]>(`
+      SELECT id, tx_hash, signed_tx, status FROM sponsor WHERE pubkey = ?
+      AND kind IN ('credit', 'topup') ORDER BY funded_at DESC LIMIT 1
+    `).get(account.pubkey);
+    if (latest?.status === "reserved") {
+      return { phase: "pending" };
+    }
+    if (latest?.tx_hash && latest.status === "broadcast") {
+      const payment = await hubRpc<{ status: string }>("get_payment", { payment_hash: latest.tx_hash });
+      const status = payment.status.toLowerCase();
+      if (status !== "success" && status !== "failed") return { phase: "pending" };
+      db.query("UPDATE sponsor SET status = ? WHERE id = ?")
+        .run(status === "success" ? "complete" : "failed", latest.id);
+      return { phase: status === "success" ? "complete" : "failed" };
+    }
+    if (!topUp && latest && latest.status === "complete") return { phase: "complete" };
+
+    const id = reserve(account, ip, kind);
+    const payment = await sendCredit(account.pubkey);
+    db.query("UPDATE sponsor SET tx_hash = ?, status = 'broadcast' WHERE id = ?")
+      .run(payment.payment_hash, id);
+    return { phase: "pending" };
+  });
+}
+
+function serialized<T>(operation: () => Promise<T>) {
+  const next = queue.then(operation);
+  queue = next.then(() => undefined, () => undefined);
+  return next;
+}
