@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { transport } from "./transport.ts";
+import { fundTestWallet } from "./faucet.ts";
 
 const site = process.env.LESSONFARE_TEST_URL ?? "https://lessonfare.geiser.cloud";
 const directory = "test-results/live";
@@ -36,6 +37,27 @@ async function open(proxy: Awaited<ReturnType<typeof transport>>): Promise<{ con
     automaticPresenceSimulation: true,
   } });
   page.on("pageerror", error => console.error(error.message));
+  const diagnostics = new Set<string>();
+  page.on("console", message => {
+    const value = message.text();
+    if (value.startsWith("Payment retry") && !diagnostics.has(value)) {
+      diagnostics.add(value);
+      console.warn(value.slice(0, 600));
+    }
+  });
+  if (process.env.LESSONFARE_PREFUND_TEST_WALLETS === "1") {
+    const preFunding = page.waitForResponse(response =>
+      response.url() === site + "/api/session" && response.request().method() === "POST" && response.ok(),
+    ).then(async response => {
+      const { wallet } = await response.json();
+      const hash = await fundTestWallet(wallet);
+      console.log("fixture funding committed", hash);
+    });
+    await page.route("**/api/channel", async route => {
+      await preFunding;
+      await route.continue();
+    });
+  }
   page.on("response", response => {
     const url = new URL(response.url());
     if (url.origin === site && url.pathname.startsWith("/api/") && response.status() >= 400) {
@@ -48,6 +70,17 @@ async function open(proxy: Awaited<ReturnType<typeof transport>>): Promise<{ con
 async function awaitText(page: Page, selector: string, expected: string, timeout = 30_000) {
   await page.waitForFunction(({ selector, expected }) =>
     (document.querySelector(selector)?.textContent ?? "").includes(expected), { selector, expected }, { timeout });
+}
+
+async function cashOut(page: Page) {
+  await page.goto(site + "/teach");
+  await page.getByRole("button", { name: "I already have a tutor page" }).click();
+  await page.getByRole("button", { name: "View earnings and cash out" }).click({ timeout: 45_000 });
+  page.once("dialog", dialog => void dialog.accept());
+  await page.getByRole("button", { name: "Cash out to your passkey account" }).click({ timeout: 45_000 });
+  const settlement = page.getByRole("link", { name: "Track settlement" });
+  await settlement.waitFor({ timeout: 190_000 });
+  console.log("cash-out", await settlement.getAttribute("href"));
 }
 
 try {
@@ -66,90 +99,89 @@ try {
   await awaitText(tutor.page, "#progress", "available for a lesson", 190_000);
   console.log("tutor account ready");
 
-  const student = await open(studentTransport);
-  await student.page.goto(link);
-  await student.page.getByLabel("Your display name").fill("Ada");
-  await student.page.getByRole("button", { name: "Continue with passkey" }).click();
-  await student.page.getByRole("button", { name: "Get 10 test CKB and request lesson" }).click({ timeout: 190_000 });
-  await tutor.page.getByRole("button", { name: "Accept lesson" }).click({ timeout: 35_000 });
-  console.log("lesson accepted");
-  await awaitText(tutor.page, "#call-status", "Payments live", 60_000);
-  await awaitText(student.page, "#call-status", "Payments live", 15_000);
-  for (const peer of [student, tutor]) {
-    await peer.page.waitForFunction(() => {
-      const video = document.querySelector<HTMLVideoElement>("#remote-video");
-      return video?.srcObject instanceof MediaStream && video.readyState >= 2 && video.videoWidth > 0;
-    }, undefined, { timeout: 15_000 });
-  }
-  await student.page.screenshot({ path: directory + "/lesson-student.png" });
-  await tutor.page.screenshot({ path: directory + "/lesson-tutor.png" });
-  const paidBefore = await tutor.page.locator("#paid-time").textContent();
-  await tutor.page.getByRole("button", { name: "Pause", exact: true }).click();
-  await awaitText(student.page, "#call-status", "Paused for a break");
-  await new Promise(resolve => setTimeout(resolve, 7_000));
-  const pausedPaid = await tutor.page.locator("#paid-time").textContent();
-  if (pausedPaid !== paidBefore) throw new Error("The paid timer increased during a manual pause");
-  await tutor.page.getByRole("button", { name: "Resume", exact: true }).click();
-  await tutor.page.waitForFunction(previous => document.querySelector("#paid-time")?.textContent !== previous,
-    paidBefore, { timeout: 25_000 });
-  console.log("payment resumed after break");
-
-  const outages = [];
-  let outageFailure: unknown;
-  for (let i = 0; i < drops; i++) {
-    const seconds = [5, 15, 30][i % 3];
-    const dropTutor = i % 2 !== 0;
-    const network = dropTutor ? tutorTransport : studentTransport;
-    const online = dropTutor ? student.page : tutor.page;
-    const disconnectedAt = Date.now();
-    const initialPaid = await online.locator("#paid-time").textContent();
-    network.cut();
-    try {
-      await awaitText(online, "#call-status", "Connection lost", 6_000);
-      const pausedAfterMs = Date.now() - disconnectedAt;
-      await new Promise(resolve => setTimeout(resolve, Math.max(0, seconds * 1_000 - pausedAfterMs)));
-      const pausedPaid = await online.locator("#paid-time").textContent();
-      if (initialPaid !== pausedPaid) throw new Error("Paid time changed during the disconnected interval.");
-      network.restore();
-      await online.waitForFunction(previous => document.querySelector("#paid-time")?.textContent !== previous,
-        pausedPaid, { timeout: 70_000 });
-      const restored = { seconds, role: dropTutor ? "tutor" : "student", pausedAfterMs };
-      outages.push(restored);
-      console.log("recovered", JSON.stringify(restored));
-      await Bun.write(directory + "/outages.json", JSON.stringify(outages, null, 2) + "\n");
-    } catch (error) {
-      outageFailure = error;
-      console.error("Outage rehearsal stopped after " + outages.length + " successful recoveries", error);
-      break;
-    } finally {
-      network.restore();
+  if (process.env.LESSONFARE_CASH_OUT_ONLY === "1") {
+    await cashOut(tutor.page);
+    await tutor.page.screenshot({ path: directory + "/cash-out.png" });
+  } else {
+    const student = await open(studentTransport);
+    await student.page.goto(link);
+    await student.page.getByLabel("Your display name").fill("Ada");
+    await student.page.getByRole("button", { name: "Continue with passkey" }).click();
+    await student.page.getByRole("button", { name: "Get 10 test CKB and request lesson" }).click({ timeout: 190_000 });
+    await tutor.page.getByRole("button", { name: "Accept lesson" }).click({ timeout: 35_000 });
+    console.log("lesson accepted");
+    await awaitText(tutor.page, "#call-status", "Payments live", 60_000);
+    await awaitText(student.page, "#call-status", "Payments live", 15_000);
+    for (const peer of [student, tutor]) {
+      await peer.page.waitForFunction(() => {
+        const video = document.querySelector<HTMLVideoElement>("#remote-video");
+        return video?.srcObject instanceof MediaStream && video.readyState >= 2 && video.videoWidth > 0;
+      }, undefined, { timeout: 15_000 });
     }
+    await student.page.screenshot({ path: directory + "/lesson-student.png" });
+    await tutor.page.screenshot({ path: directory + "/lesson-tutor.png" });
+    const paidBefore = await tutor.page.locator("#paid-time").textContent();
+    await tutor.page.getByRole("button", { name: "Pause", exact: true }).click();
+    await awaitText(student.page, "#call-status", "Paused for a break");
+    await new Promise(resolve => setTimeout(resolve, 7_000));
+    const pausedPaid = await tutor.page.locator("#paid-time").textContent();
+    if (pausedPaid !== paidBefore) throw new Error("The paid timer increased during a manual pause");
+    await tutor.page.getByRole("button", { name: "Resume", exact: true }).click();
+    await tutor.page.waitForFunction(previous => document.querySelector("#paid-time")?.textContent !== previous,
+      paidBefore, { timeout: 25_000 });
+    console.log("payment resumed after break");
+
+    const outages = [];
+    let outageFailure: unknown;
+    for (let i = 0; i < drops; i++) {
+      const seconds = [5, 15, 30][i % 3];
+      const dropTutor = i % 2 !== 0;
+      const network = dropTutor ? tutorTransport : studentTransport;
+      const online = dropTutor ? student.page : tutor.page;
+      const disconnectedAt = Date.now();
+      const initialPaid = await online.locator("#paid-time").textContent();
+      network.cut();
+      try {
+        await awaitText(online, "#call-status", "Connection lost", 6_000);
+        const pausedAfterMs = Date.now() - disconnectedAt;
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, seconds * 1_000 - pausedAfterMs)));
+        const pausedPaid = await online.locator("#paid-time").textContent();
+        if (initialPaid !== pausedPaid) throw new Error("Paid time changed during the disconnected interval.");
+        network.restore();
+        await online.waitForFunction(previous => document.querySelector("#paid-time")?.textContent !== previous,
+          pausedPaid, { timeout: 70_000 });
+        const restored = { seconds, role: dropTutor ? "tutor" : "student", pausedAfterMs };
+        outages.push(restored);
+        console.log("recovered", JSON.stringify(restored));
+        await Bun.write(directory + "/outages.json", JSON.stringify(outages, null, 2) + "\n");
+      } catch (error) {
+        outageFailure = error;
+        console.error("Outage rehearsal stopped after " + outages.length + " successful recoveries", error);
+        break;
+      } finally {
+        network.restore();
+      }
+    }
+
+
+    await student.page.getByRole("button", { name: "End lesson" }).click();
+    await Promise.all([
+      tutor.page.waitForURL("**/r/*"),
+      student.page.waitForURL("**/r/*"),
+    ]);
+    if (tutor.page.url() !== student.page.url()) throw new Error("The two browsers received different receipts");
+    const receipt = await tutor.page.locator(".receipt").innerText();
+    const confirmed = receipt.match(/Payments confirmed by both sides · (\d+) of (\d+)/);
+    if (!confirmed || Number(confirmed[1]) < 2 || confirmed[1] !== confirmed[2]) {
+      throw new Error("The receipt did not record both payments: " + receipt);
+    }
+    await tutor.page.screenshot({ path: directory + "/receipt.png" });
+    console.log("shared receipt", tutor.page.url());
+
+    await cashOut(tutor.page);
+    await tutor.page.screenshot({ path: directory + "/cash-out.png" });
+    if (outageFailure) throw outageFailure;
   }
-
-
-  await student.page.getByRole("button", { name: "End lesson" }).click();
-  await Promise.all([
-    tutor.page.waitForURL("**/r/*"),
-    student.page.waitForURL("**/r/*"),
-  ]);
-  if (tutor.page.url() !== student.page.url()) throw new Error("The two browsers received different receipts");
-  const receipt = await tutor.page.locator(".receipt").innerText();
-  const confirmed = receipt.match(/Payments confirmed by both sides · (\d+) of (\d+)/);
-  if (!confirmed || Number(confirmed[1]) < 2 || confirmed[1] !== confirmed[2]) {
-    throw new Error("The receipt did not record both payments: " + receipt);
-  }
-  await tutor.page.screenshot({ path: directory + "/receipt.png" });
-  console.log("shared receipt", tutor.page.url());
-
-  await tutor.page.goto(site + "/teach");
-  await tutor.page.getByRole("button", { name: "I already have a tutor page" }).click();
-  await tutor.page.getByRole("button", { name: "View earnings and cash out" }).click({ timeout: 45_000 });
-  tutor.page.once("dialog", dialog => void dialog.accept());
-  await tutor.page.getByRole("button", { name: "Cash out to your passkey account" }).click({ timeout: 45_000 });
-  const settlement = tutor.page.getByRole("link", { name: "Track settlement" });
-  await settlement.waitFor({ timeout: 190_000 });
-  console.log("cash-out", await settlement.getAttribute("href"));
-  if (outageFailure) throw outageFailure;
 } catch (error) {
   for (const [index, context] of browser.contexts().entries()) {
     const page = context.pages()[0];

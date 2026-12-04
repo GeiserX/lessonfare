@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright";
 import { HEARTBEAT_MS, mayStartTick, TICK_MS } from "../../src/heartbeat.ts";
 import type { BrowserWallet } from "../../web/fiber.ts";
+import { fundTestWallet } from "../faucet.ts";
 
 const ssh = promisify(execFile);
 const serverHost = process.env.LESSONFARE_HUB_SSH ?? "operator@fiber-host.example";
@@ -173,39 +174,6 @@ async function open(relay: ReturnType<typeof fiberRelay>) {
   return { page, ...wallet, multiaddr };
 }
 
-async function fund(address: string) {
-  const url = "https://faucet-api.nervos.org/claim_events";
-  let claimed = "";
-  return waitFor(async () => {
-    try {
-      const response = await fetch(url + "/" + address, { signal: AbortSignal.timeout(8000) });
-      if (!response.ok) return false;
-      const body = await response.json();
-      const events = body?.data ?? body?.claimEvents?.data ?? [];
-      const event = events.find((row: { id: string }) => !claimed || String(row.id) === claimed);
-      if (event?.attributes?.txStatus === "committed") return sha(event.attributes.txHash);
-      if (!event && !claimed) {
-        const claim = await fetch(url, {
-          method: "POST",
-          signal: AbortSignal.timeout(8000),
-          headers: { "Content-Type": "application/json", Origin: "https://faucet.nervos.org" },
-          body: JSON.stringify({ claim_event: { address_hash: address, amount: "10000" } }),
-        });
-        if (!claim.ok) return false;
-        const payload = await claim.json();
-        const id = payload?.data?.id ?? payload?.claimEvent?.data?.id ?? payload?.id;
-        if (/^\d+$/.test(id)) {
-          claimed = String(id);
-          console.log("faucet claim", claimed);
-        }
-      }
-    } catch (error) {
-      console.log("Retrying faucet:", (error as Error).message);
-    }
-    await Bun.sleep(2_750);
-    return false;
-  });
-}
 
 const getChannels = (key: string) => fnn<{ channels: Channel[] }>(
   "channel", "list_channels", "--pubkey", pubkey(key), "--include-closed", "true",
@@ -270,7 +238,7 @@ async function startStudy() {
     const { peers } = await fnn<{ peers: { pubkey: string }[] }>("peer", "list_peers");
     return [student.pubkey, tutor.pubkey].every(key => peers.some(peer => peer.pubkey === key));
   }, 15_000);
-  const funding = [await fund(student.address), await fund(tutor.address)];
+  const funding = [await fundTestWallet(student.address), await fundTestWallet(tutor.address)];
   console.log("funding", JSON.stringify(funding));
   const studentChannel = await ready(student, "1000");
   const tutorChannel = await ready(tutor, "20000");

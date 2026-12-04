@@ -342,7 +342,8 @@ export class Call {
           window.setTimeout(() => { this.startRequested = false; }, 1_000);
         }
       }
-    } catch {
+    } catch (error) {
+      console.debug("Payment retry", error instanceof Error ? error.message : String(error));
       this.problem("Payment paused. Trying again…");
       this.nextAction = performance.now() + 1_000;
     } finally {
