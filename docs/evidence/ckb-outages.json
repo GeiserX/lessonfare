@@ -1,0 +1,102 @@
+[
+  {
+    "seconds": 5,
+    "role": "student",
+    "pausedAfterMs": 200
+  },
+  {
+    "seconds": 15,
+    "role": "tutor",
+    "pausedAfterMs": 400
+  },
+  {
+    "seconds": 30,
+    "role": "student",
+    "pausedAfterMs": 300
+  },
+  {
+    "seconds": 5,
+    "role": "tutor",
+    "pausedAfterMs": 201
+  },
+  {
+    "seconds": 15,
+    "role": "student",
+    "pausedAfterMs": 207
+  },
+  {
+    "seconds": 30,
+    "role": "tutor",
+    "pausedAfterMs": 201
+  },
+  {
+    "seconds": 5,
+    "role": "student",
+    "pausedAfterMs": 209
+  },
+  {
+    "seconds": 15,
+    "role": "tutor",
+    "pausedAfterMs": 200
+  },
+  {
+    "seconds": 30,
+    "role": "student",
+    "pausedAfterMs": 201
+  },
+  {
+    "seconds": 5,
+    "role": "tutor",
+    "pausedAfterMs": 263
+  },
+  {
+    "seconds": 15,
+    "role": "student",
+    "pausedAfterMs": 200
+  },
+  {
+    "seconds": 30,
+    "role": "tutor",
+    "pausedAfterMs": 201
+  },
+  {
+    "seconds": 5,
+    "role": "student",
+    "pausedAfterMs": 199
+  },
+  {
+    "seconds": 15,
+    "role": "tutor",
+    "pausedAfterMs": 202
+  },
+  {
+    "seconds": 30,
+    "role": "student",
+    "pausedAfterMs": 199
+  },
+  {
+    "seconds": 5,
+    "role": "tutor",
+    "pausedAfterMs": 201
+  },
+  {
+    "seconds": 15,
+    "role": "student",
+    "pausedAfterMs": 201
+  },
+  {
+    "seconds": 30,
+    "role": "tutor",
+    "pausedAfterMs": 201
+  },
+  {
+    "seconds": 5,
+    "role": "student",
+    "pausedAfterMs": 201
+  },
+  {
+    "seconds": 15,
+    "role": "tutor",
+    "pausedAfterMs": 200
+  }
+]

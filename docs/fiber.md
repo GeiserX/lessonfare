@@ -89,3 +89,17 @@ A separate cash-out from the hosted tutor page closed cooperatively and
 committed on CKB testnet. The app displayed the settlement link after
 confirmation.
 [Confirmed cash-out](https://pudge.explorer.nervos.org/transaction/0x95a6613fe4e6acc3d810890e739049639f42611cf671a92d846f88d4384e6da4)
+
+## Hosted CKB lesson rehearsal on December 4
+
+The two browsers completed a hosted lesson with a manual pause and 20
+connection cuts. Both browsers resumed payments after all 20 cuts. The
+test included seven 5-second cuts, seven 15-second cuts and six 30-second
+cuts. The connected browser showed the pause after 199 to 400 ms.
+[Outage observations](evidence/ckb-outages.json)
+
+The original two payment channels stayed open throughout the cuts. The
+shared receipt shows 22 confirmed payments, four failed attempts and zero
+pending payments. The student spent 0.2244 CKB, including 0.0044 CKB in
+forwarding fees.
+[Hosted test receipt](https://lessonfare.geiser.cloud/r/5caeaec1-e59f-4801-8f8d-5fbe6a4f8373)
