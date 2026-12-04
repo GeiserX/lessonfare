@@ -112,7 +112,7 @@ export function receipt(id: string) {
     ...lessonView(row),
     ticks: ticksFor(id).filter(tick => tick.sent_at !== null).map(tick => ({
       hash: tick.hash, sentAt: tick.sent_at, amount: tick.amount, fee: tick.fee,
-      paid: tick.paid_at !== null, received: tick.received_at !== null,
+      paid: tick.paid_at !== null, received: tick.received_at !== null, failed: tick.abandoned === 2,
     })),
   };
 }
@@ -272,7 +272,7 @@ export const signalling = {
         break;
       case "failed":
         if (role === "student" && typeof msg.hash === "string") {
-          db.query("UPDATE tick SET abandoned = 1 WHERE hash = ? AND lesson_id = ? AND paid_at IS NULL AND received_at IS NULL")
+          db.query("UPDATE tick SET abandoned = 2 WHERE hash = ? AND lesson_id = ? AND paid_at IS NULL AND received_at IS NULL")
             .run(msg.hash, row.id);
           announce(row);
         }

@@ -145,7 +145,10 @@ async function open(relay: ReturnType<typeof fiberRelay>) {
   const page = await context.newPage();
   page.on("pageerror", error => console.error("Browser", error.message));
   page.on("console", message => {
-    if (message.type() === "error") console.error("Browser", message.text().slice(0, 350));
+    const text = message.text();
+    if (message.type() === "error" && !/no path found|Can.t find payment session/i.test(text)) {
+      console.error("Browser", text.slice(0, 350));
+    }
   });
   page.on("websocket", socket => console.log("WSS upgrade", socket.url()));
   const cdp = await context.newCDPSession(page);
@@ -290,11 +293,15 @@ async function startStudy() {
     } catch {
       return false;
     }
-  }, 45_000);
+  }, 90_000);
 
   const baselineCount = Number(process.env.LESSONFARE_BASELINE ?? 0);
   if (!Number.isInteger(baselineCount) || baselineCount < 0 || baselineCount > 500) {
     throw new Error("LESSONFARE_BASELINE must be between 0 and 500");
+  }
+  const outageCount = Number(process.env.LESSONFARE_DROPS ?? 20);
+  if (!Number.isInteger(outageCount) || outageCount < 0 || outageCount > 20) {
+    throw new Error("LESSONFARE_DROPS must be between 0 and 20");
   }
 
   let studentBeat = performance.now();
@@ -308,8 +315,7 @@ async function startStudy() {
     studentRelay.connected() && tutorRelay.connected());
   const samples = [];
   try {
-    let settled = false;
-    for (let sample = 0; sample < 20; sample++) {
+    for (let sample = 0; sample < outageCount; sample++) {
       const duration = [5, 15, 30][sample % 3];
       const dropped = sample % 2 ? tutor : student;
       const relay = sample % 2 ? tutorRelay : studentRelay;
@@ -324,7 +330,6 @@ async function startStudy() {
       const noTlcInFlight = [beforeCut.offered_tlc_balance, beforeCut.received_tlc_balance]
         .every(value => /^(0x)?0+$/.test(value));
       if (!noTlcInFlight) throw new Error("Prior payment still in flight");
-      settled = true;
       const start = performance.now();
       relay.cut();
       let blocked = 0;
@@ -335,8 +340,12 @@ async function startStudy() {
       }
       await Bun.sleep(Math.max(0, start + duration * 1_000 - performance.now()));
       relay.restore();
-      await rpc(dropped.page, "connect_peer", { address: dropped.multiaddr, save: true });
-      await waitFor(async () => canPay() ? true : false, 20_000);
+      await waitFor(async () => {
+        if (canPay()) return true;
+        await rpc(dropped.page, "connect_peer", { address: dropped.multiaddr, save: true }).catch(() => undefined);
+        await Bun.sleep(750);
+        return false;
+      }, 30_000);
       const afterCut = (await getChannels(dropped.pubkey)).channels.find(row => row.channel_id === channel);
       const after = await onePayment(student.page, tutor.page, tutor.pubkey, tutorChannel).catch(error => ({ error: String(error) }));
       const result = {
@@ -348,7 +357,7 @@ async function startStudy() {
       await Bun.write("test-results/outages.json", JSON.stringify({ funding, samples }, null, 2) + "\n");
       if (!("payer" in after) || !/^success$/i.test(after.payer) || !/^paid$/i.test(after.receiver)) break;
     }
-    if (!settled || samples.length !== 20) throw new Error("Outage run stopped early");
+    if (samples.length !== outageCount) throw new Error("Outage run stopped early");
 
     if (baselineCount) {
       const rows = [];

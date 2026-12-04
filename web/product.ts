@@ -7,7 +7,7 @@ import { Call } from "./call.ts";
 const app = document.querySelector<HTMLElement>("#app")!;
 type Message = Record<string, unknown>;
 type Snapshot = { lesson: Lesson; peer: string; invoice: Invoice | null; connected: boolean; peerOnline: boolean; at: number };
-type Tick = { hash: string; sentAt: number; amount: number; fee: number; paid: boolean; received: boolean };
+type Tick = { hash: string; sentAt: number; amount: number; fee: number; paid: boolean; received: boolean; failed: boolean };
 let wallet: Wallet;
 let socket: Signal;
 let media: MediaStream;
@@ -397,7 +397,7 @@ export async function showReceipt(id: string) {
         <p>Payments confirmed by both sides · ${lesson.paidTicks} of ${lesson.paidTicks + lesson.pendingTicks}</p>
         ${lesson.settlementPending ? "<p>An earlier payment account is still settling on the test network.</p>" : ""}
         ${lesson.ticks.length ? `<details><summary>Show payments</summary><ul class="ticks">${lesson.ticks.map(tick =>
-          `<li><strong>${amountText(tick.amount)}</strong> · ${tick.paid && tick.received ? "Confirmed" : "Pending confirmation"}
+          `<li><strong>${amountText(tick.amount)}</strong> · ${tick.paid && tick.received ? "Confirmed" : tick.failed ? "Failed" : "Pending confirmation"}
              <time>${html(new Date(tick.sentAt).toLocaleTimeString())}</time><code>${html(tick.hash)}</code></li>`).join("")}</ul></details>` : ""}
         <a href="/">Back to LessonFare</a>
       </section>`;

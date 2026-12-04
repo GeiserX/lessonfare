@@ -161,7 +161,7 @@ export function lessonView(lesson: LessonRow): Lesson {
     endedAt: lesson.ended_at,
     paidUntil: lesson.paid_until,
     paidTicks: confirmed.length,
-    pendingTicks: ticks.filter(tick => tick.sent_at !== null &&
+    pendingTicks: ticks.filter(tick => tick.sent_at !== null && tick.abandoned !== 2 &&
       (tick.paid_at === null || tick.received_at === null)).length,
     paid: confirmed.reduce((total, tick) => total + tick.amount, 0),
     fee: confirmed.reduce((total, tick) => total + tick.fee, 0),

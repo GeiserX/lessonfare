@@ -13,6 +13,7 @@ export class Call {
   private heartbeat = Number.NEGATIVE_INFINITY;
   private lease = Number.NEGATIVE_INFINITY;
   private remoteOnline = false;
+  private settleAfter = 0;
   private loop: number;
   private rtcQueue = Promise.resolve();
   private pendingIce: RTCIceCandidateInit[] = [];
@@ -159,7 +160,10 @@ export class Call {
   }
 
   setLease(connected: boolean, peerOnline = false) {
-    this.lease = connected ? performance.now() : Number.NEGATIVE_INFINITY;
+    const now = performance.now();
+    if (peerOnline && !this.remoteOnline) this.settleAfter = now + 4_000;
+    if (!peerOnline) this.routeProbed = false;
+    this.lease = connected ? now : Number.NEGATIVE_INFINITY;
     this.remoteOnline = peerOnline;
   }
 
@@ -194,8 +198,9 @@ export class Call {
   }
 
   private payable() {
+    const now = performance.now();
     return !this.ending && this.rtc() && this.walletFresh() && this.socket.connected &&
-      performance.now() - this.lease < STALE_AFTER_MS && !this.snapshot.lesson.paused;
+      now >= this.settleAfter && now - this.lease < STALE_AFTER_MS && !this.snapshot.lesson.paused;
   }
 
   private rtc() {
@@ -210,7 +215,14 @@ export class Call {
   private async checkTransport() {
     this.checkingTransport = true;
     try {
-      this.walletBeat = await this.wallet.hubConnected() ? performance.now() : Number.NEGATIVE_INFINITY;
+      const online = await this.wallet.hubConnected();
+      const now = performance.now();
+      if (online && now - this.walletBeat >= STALE_AFTER_MS) {
+        this.settleAfter = Math.max(this.settleAfter, now + 4_000);
+        this.routeProbed = false;
+      }
+      if (!online) this.routeProbed = false;
+      this.walletBeat = online ? now : Number.NEGATIVE_INFINITY;
     } catch {
       this.walletBeat = Number.NEGATIVE_INFINITY;
     } finally {
@@ -347,6 +359,7 @@ export class Call {
         this.send({ type: "paid", hash: invoice.hash, fee });
       } else if (/^failed$/i.test(payment.status)) {
         this.routeProbed = false;
+        this.settleAfter = performance.now() + 5_000;
         this.send({ type: "failed", hash: invoice.hash });
       }
       return;

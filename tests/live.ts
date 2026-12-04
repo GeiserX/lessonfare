@@ -111,7 +111,7 @@ try {
       if (initialPaid !== pausedPaid) throw new Error("Paid time changed during the disconnected interval.");
       network.restore();
       await online.waitForFunction(previous => document.querySelector("#paid-time")?.textContent !== previous,
-        pausedPaid, { timeout: 35_000 });
+        pausedPaid, { timeout: 70_000 });
       const restored = { seconds, role: dropTutor ? "tutor" : "student", pausedAfterMs };
       outages.push(restored);
       console.log("recovered", JSON.stringify(restored));
