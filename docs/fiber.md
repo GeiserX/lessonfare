@@ -183,6 +183,13 @@ reported no waiting states in that interval. The hub also verified the
 first seven payments.
 [Cadence data](evidence/hosted/cadence.json)
 
+On release `734b5f7`, a LAN repeat recorded five more paid ticks in
+24.8 seconds after the first two confirmations. The browser showed no
+waiting states in that run. A test-host-to-test-host run took longer while
+the tutor host was under heavy load. The five-second target depends on
+both browsers processing payments on time.
+[Current-release cadence data](evidence/hosted/cadence-current-release.json)
+
 ## Network detachment rehearsal on December 4
 
 The test host detached the student container from its Docker network 20

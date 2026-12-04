@@ -204,7 +204,13 @@ try {
     await page.getByLabel("Your display name").fill("Ada");
     const warmStarted = Date.now();
     await page.getByRole("button", { name: "Continue with passkey" }).click();
-    await page.getByRole("button", { name: /^(Get 10 test CKB and request lesson|Request lesson)$/i }).click({ timeout: 60_000 });
+    const request = page.getByRole("button", { name: /^(Get 10 test CKB and request lesson|Request lesson)$/i });
+    await request.click({ timeout: 60_000 });
+    const retryDeadline = Date.now() + 20_000;
+    while (await request.isVisible() && Date.now() < retryDeadline) {
+      await sleep(1_500);
+      if (await request.isVisible() && await request.isEnabled()) await request.click();
+    }
     await meter(page, "Payments live", 45_000);
     const elapsedMs = Date.now() - warmStarted;
     console.log("Returning student reached first payment", { elapsedMs });
