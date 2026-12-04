@@ -23,6 +23,7 @@ const judgeCodeFile = process.env.LESSONFARE_JUDGE_CODE_FILE;
 const judgeCode = judgeCodeFile ? (await Bun.file(judgeCodeFile).text()).trim() : "";
 const hash = (value: string) => createHash("sha256").update(value).digest();
 const waitingForInit = new Map<string, number>();
+let startingChannels = 0;
 let queue = Promise.resolve();
 
 type Kind = "initial" | "recovery" | "credit" | "topup";
@@ -226,8 +227,15 @@ async function openAccountChannel(account: Account, ip: string) {
         db.query("DELETE FROM opening WHERE pubkey = ?").run(pubkey);
       }
     }
+    // Give the hub time to broadcast each funding transaction before the
+    // next browser tries to use the same spendable inputs.
+    const recent = db.query<{ count: number }, [number]>(
+      "SELECT count(*) AS count FROM opening WHERE created_at > ?",
+    ).get(Date.now() - 20_000)!.count;
+    if (recent + startingChannels >= 2) return { phase: "opening", closed };
     reserveChannel(account.pubkey, ip);
     let result: Awaited<ReturnType<typeof openChannel>>;
+    startingChannels++;
     try {
       result = await openChannel(account.pubkey);
       waitingForInit.delete(account.pubkey);
@@ -245,6 +253,8 @@ async function openAccountChannel(account: Account, ip: string) {
         console.warn("Payment account handshake reset:", String(disconnectError));
       });
       return { phase: "reconnect", closed };
+    } finally {
+      startingChannels--;
     }
     db.query("INSERT INTO opening(pubkey, id, created_at, contribution) VALUES (?, ?, ?, ?)")
       .run(account.pubkey, result.temporary_channel_id, Date.now(), contribution);
