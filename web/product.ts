@@ -133,9 +133,7 @@ function handleSocket(message: Message) {
 async function signIn() {
   signingIn ??= unlock(output).then(result => {
     wallet = result.wallet;
-    socket = new Signal(handleSocket, connected => {
-      if (!connected) call?.setLease(false);
-    });
+    socket = new Signal(handleSocket, connected => call?.signallingChanged(connected));
     return result;
   }).catch(error => {
     signingIn = undefined;

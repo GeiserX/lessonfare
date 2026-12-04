@@ -69,6 +69,14 @@ export async function channelsFor(pubkey: string) {
   return reply.channels;
 }
 
+export async function fundingChannelsFor(pubkey: string) {
+  const [channels, pending] = await Promise.all([
+    channelsFor(pubkey),
+    hubRpc<{ channels: Channel[] }>("list_channels", { pubkey, only_pending: true }),
+  ]);
+  return [...new Map([...pending.channels, ...channels].map(channel => [channel.channel_id, channel])).values()];
+}
+
 export async function routeTo(pubkey: string): Promise<HopHint | null> {
   const [channels, { peers }] = await Promise.all([
     channelsFor(pubkey),

@@ -21,12 +21,14 @@ export class Call {
   private rtcQueue = Promise.resolve();
   private pendingIce: RTCIceCandidateInit[] = [];
   private connecting = false;
+  private nextOffer = 0;
   private startRequested = false;
   private recoveryRequested = false;
   private ready = false;
   private walletBeat = Number.NEGATIVE_INFINITY;
   private checkingTransport = false;
   private nextWalletCheck = 0;
+  private reopenWallet = false;
   private nextAction = 0;
   private working = false;
   private sending = false;
@@ -182,6 +184,16 @@ export class Call {
     this.remoteOnline = peerOnline;
   }
 
+  signallingChanged(connected: boolean) {
+    if (connected) {
+      if (this.reopenWallet) this.nextWalletCheck = 0;
+      return;
+    }
+    this.setLease(false);
+    this.walletBeat = Number.NEGATIVE_INFINITY;
+    this.reopenWallet = true;
+  }
+
   private paymentParams(invoice: Invoice) {
     // Fiber 0.10.1 rejects hop hints on ordinary invoices. A hinted payment
     // uses the verified invoice fields and the tutor settles the same hash.
@@ -238,7 +250,7 @@ export class Call {
   }
 
   private walletFresh() {
-    return this.ready && performance.now() - this.walletBeat < STALE_AFTER_MS;
+    return this.ready && !this.reopenWallet && performance.now() - this.walletBeat < STALE_AFTER_MS;
   }
 
   private async checkTransport() {
@@ -261,6 +273,7 @@ export class Call {
 
   private beat() {
     if (this.lifetime.signal.aborted) return;
+    this.socket.reconnectIfStale(STALE_AFTER_MS + HEARTBEAT_MS);
     if (this.ending) {
       this.send({ type: "end" });
       this.send({ type: "beat", rtc: false, wallet: false });
@@ -272,7 +285,11 @@ export class Call {
     if (!this.checkingTransport) void this.checkTransport();
     this.updateMeter();
     if (!this.socket.connected || !navigator.onLine) return;
-    if (!this.connecting && this.role === "student" && (!this.began || this.connection.connectionState === "failed")) {
+    const rtcState = this.connection.connectionState;
+    const restartVideo = rtcState === "failed" || rtcState === "disconnected" ||
+      (rtcState === "connected" && performance.now() - this.heartbeat >= STALE_AFTER_MS);
+    if (!this.connecting && this.role === "student" && performance.now() >= this.nextOffer &&
+        (!this.began || restartVideo)) {
       void this.offer(this.began);
     }
     if (!this.connecting && performance.now() >= this.nextWalletCheck) void this.checkWallet();
@@ -280,7 +297,11 @@ export class Call {
 
   private async offer(restart: boolean) {
     this.connecting = true;
+    this.nextOffer = performance.now() + 3_000;
     try {
+      if (this.connection.signalingState === "have-local-offer") {
+        await this.connection.setLocalDescription({ type: "rollback" });
+      }
       await this.connection.setLocalDescription(await this.connection.createOffer({ iceRestart: restart }));
       this.send({ type: "signal", signal: { description: this.connection.localDescription } });
       this.began = true;
@@ -294,7 +315,14 @@ export class Call {
   private async checkWallet() {
     this.nextWalletCheck = performance.now() + 2_500;
     try {
-      if (!this.walletFresh()) await this.wallet.connect().catch(() => undefined);
+      if (this.reopenWallet) {
+        this.walletBeat = Number.NEGATIVE_INFINITY;
+        this.routeProbed = false;
+        await this.wallet.reconnect();
+        this.reopenWallet = false;
+      } else if (!this.walletFresh()) {
+        await this.wallet.connect().catch(() => undefined);
+      }
       const active = await channel(this.wallet);
       this.ready = Boolean(active);
       if (active) {

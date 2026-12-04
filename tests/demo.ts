@@ -1,11 +1,15 @@
+import { execFile } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import { chromium, type Page } from "playwright";
 import { isolatedStudent } from "./isolated-student.ts";
 
 const site = process.env.LESSONFARE_TEST_URL ?? "https://lessonfare.geiser.cloud";
 const directory = process.env.LESSONFARE_TEST_OUTPUT ?? "test-results/demo";
 const ingress = process.env.LESSONFARE_TEST_INGRESS;
+const hubHost = process.env.LESSONFARE_TEST_HUB;
+const tutorKey = process.env.LESSONFARE_TEST_TUTOR_KEY;
 const drops = Number(process.env.LESSONFARE_DROPS ?? "0");
 if (!Number.isInteger(drops) || drops < 0 || drops > 20 || (drops && !ingress)) {
   throw new Error("Choose 0 to 20 drops and set LESSONFARE_TEST_INGRESS for network cuts.");
@@ -59,6 +63,17 @@ function inboundVideo(page: Page) {
     });
     return bytes;
   });
+}
+
+async function channelStates() {
+  if (!hubHost) return undefined;
+  const { stdout } = await promisify(execFile)("ssh", ["-o", "BatchMode=yes", hubHost, "docker", "exec", "fiber-hub",
+    "fnn-cli", "--raw-data", "-o", "json", "channel", "list_channels", "--include-closed", "true"], { timeout: 8_000 });
+  const { channels } = JSON.parse(stdout) as { channels: {
+    pubkey: string; channel_id: string; state: { state_name: string; state_flags?: string }; is_public: boolean;
+  }[] };
+  return channels.filter(channel => channel.pubkey === pubkey || channel.pubkey === tutorKey)
+    .map(({ pubkey, channel_id, state, is_public }) => ({ pubkey, channel_id, state, is_public }));
 }
 
 try {
@@ -124,6 +139,7 @@ try {
     const durationMs = [5_000, 15_000, 30_000][index % 3];
     const beforeCut = await inboundVideo(page);
     if (!beforeCut) throw new Error("The tutor video did not reach the student before the cut.");
+    const beforeStates = await channelStates();
     const cutAt = Date.now();
     await isolated.cut();
     try {
@@ -137,6 +153,7 @@ try {
       if (videoBytesDuringCut !== 0) throw new Error("The test still received video while the network was detached.");
       const restoredAt = Date.now();
       await isolated.restore();
+      const lastPaid = await page.locator("#paid-time").textContent();
       await meter(page, "Payments live", 65_000);
       await page.waitForFunction(async previous => {
         const peer = (window as unknown as { lessonFareTestPeer: RTCPeerConnection }).lessonFareTestPeer;
@@ -146,7 +163,12 @@ try {
         });
         return bytes > previous;
       }, afterCut, { timeout: 15_000 });
-      const result = { durationMs, pausedAfterMs, resumedAfterMs: Date.now() - restoredAt, videoBytesDuringCut };
+      const resumedAfterMs = Date.now() - restoredAt;
+      await page.waitForFunction(previous => document.querySelector("#paid-time")?.textContent !== previous,
+        lastPaid, { timeout: 45_000 });
+      const afterStates = await channelStates();
+      const result = { durationMs, pausedAfterMs, resumedAfterMs, firstPaymentAfterMs: Date.now() - restoredAt,
+        videoBytesDuringCut, beforeStates, afterStates };
       outages.push(result);
       await writeFile(directory + "/network-cuts.json", JSON.stringify({ pubkey, outages }, null, 2) + "\n");
       console.log("Isolated network restored", JSON.stringify(result));

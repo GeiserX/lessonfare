@@ -72,6 +72,10 @@ export async function openWallet(profile = "lessonfare", hub = HUB) {
   return {
     rpc,
     connect,
+    async reconnect() {
+      await rpc("disconnect_peer", { pubkey: HUB_KEY }).catch(() => undefined);
+      await connect();
+    },
     async hubConnected() {
       const { peers } = await rpc<{ peers: { pubkey: string }[] }>("list_peers");
       return peers.some(peer => peer.pubkey === HUB_KEY);

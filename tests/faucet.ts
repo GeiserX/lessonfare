@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 export async function fundTestWallet(address: string) {
   if (!/^ckt1[a-z0-9]{25,120}$/.test(address)) throw new Error("Testnet wallet address required");
   const endpoint = "https://faucet-api.nervos.org/claim_events";
@@ -29,7 +31,7 @@ export async function fundTestWallet(address: string) {
     } catch (error) {
       console.warn("Retrying testnet faucet:", (error as Error).message);
     }
-    await Bun.sleep(3_000);
+    await sleep(3_000);
   }
   throw new Error("Testnet faucet funding did not confirm");
 }

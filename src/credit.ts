@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import {
-  channelsFor, creditEnabled, grant, grantStatus, hubRpc, openChannel,
+  channelsFor, creditEnabled, fundingChannelsFor, grant, grantStatus, hubRpc, openChannel,
   prepareFunding, rebroadcast, sendCredit, walletContribution, type Channel,
 } from "./hub.ts";
 import { type Account, db } from "./store.ts";
@@ -141,7 +141,7 @@ async function releaseStalledFunding(pubkey: string, channels: Channel[]) {
 
 export async function requestChannel(account: Account, ip: string) {
   return serialized(async () => {
-    const channels = await channelsFor(account.pubkey);
+    const channels = await fundingChannelsFor(account.pubkey);
     const ready = channels.find(channel => channel.state.state_name === "ChannelReady");
     const closed = channels.some(channel => /UNCOOPERATIVE|WAITING_ONCHAIN/i.test(
       JSON.stringify(channel.state),
@@ -188,13 +188,17 @@ export async function requestChannel(account: Account, ip: string) {
     `).get(account.pubkey);
     if (existing?.tx_hash) {
       const status = await grantStatus(existing.tx_hash);
-      if (status !== "committed") {
+      if (status === "rejected") {
+        db.query("UPDATE sponsor SET status = 'reserved', tx_hash = NULL, signed_tx = NULL WHERE id = ?")
+          .run(existing.id);
+      } else if (status === "committed") {
+        db.query("UPDATE sponsor SET status = 'complete', signed_tx = NULL WHERE id = ?").run(existing.id);
+      } else {
         if ((!status || status === "unknown") && existing.signed_tx) {
           await rebroadcast(existing.signed_tx).catch(() => undefined);
         }
         return { phase: "funding", closed };
       }
-      db.query("UPDATE sponsor SET status = 'complete', signed_tx = NULL WHERE id = ?").run(existing.id);
     }
 
     const contribution = await walletContribution(funding);
@@ -204,7 +208,7 @@ export async function requestChannel(account: Account, ip: string) {
         SELECT pubkey FROM opening WHERE created_at < ? AND pubkey != ?
       `).all(Date.now() - 75_000, account.pubkey);
       for (const { pubkey } of stale) {
-        const other = await channelsFor(pubkey);
+        const other = await fundingChannelsFor(pubkey);
         if (!await releaseStalledFunding(pubkey, other) &&
             !other.some(row => /negotiating|collaborating|signing|awaiting/i.test(row.state.state_name))) {
           db.query("DELETE FROM opening WHERE pubkey = ?").run(pubkey);

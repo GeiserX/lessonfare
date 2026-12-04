@@ -128,6 +128,7 @@ export class Signal {
   private closed = false;
   private restart?: number;
   private delay = 300;
+  private heardAt = 0;
   private readonly presence = window.setInterval(() => this.send({ type: "presence" }), 15_000);
 
   constructor(
@@ -141,15 +142,27 @@ export class Signal {
     if (this.connected) this.socket?.send(JSON.stringify(message));
   }
 
+  reconnectIfStale(timeout: number) {
+    if (!this.connected || performance.now() - this.heardAt < timeout) return;
+    const old = this.socket;
+    this.socket = undefined;
+    this.status(false);
+    old?.close();
+    this.open();
+  }
+
   private open() {
     const url = new URL("/signal", location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const ws = this.socket = new WebSocket(url);
     ws.onopen = () => {
       this.delay = 300;
+      this.heardAt = performance.now();
       this.status(true);
     };
     ws.onmessage = event => {
+      if (this.socket !== ws) return;
+      this.heardAt = performance.now();
       try {
         this.event(JSON.parse(event.data));
       } catch (error) {
@@ -157,6 +170,7 @@ export class Signal {
       }
     };
     ws.onclose = event => {
+      if (this.socket !== ws) return;
       this.status(false);
       if (this.closed || event.code === 4000) return;
       this.restart = window.setTimeout(() => this.open(), this.delay);

@@ -4,6 +4,10 @@ import { chromium, type BrowserContext, type Page } from "playwright";
 
 const site = process.env.LESSONFARE_TEST_URL ?? "https://lessonfare.geiser.cloud";
 const directory = process.env.LESSONFARE_DEMO_STATE;
+const lessonLimit = Number(process.env.LESSONFARE_DEMO_LIMIT_MS ?? "180000");
+if (!Number.isSafeInteger(lessonLimit) || lessonLimit < 30_000 || lessonLimit > 900_000) {
+  throw new Error("The demo lesson limit must be between 30 seconds and 15 minutes.");
+}
 if (!directory) throw new Error("Set LESSONFARE_DEMO_STATE to a private local directory.");
 await mkdir(directory, { recursive: true, mode: 0o700 });
 const state = join(directory, "browser.json");
@@ -122,7 +126,7 @@ try {
     await end.waitFor({ timeout: 30_000 });
     const microphone = page.getByRole("button", { name: "Mute mic" });
     await microphone.click();
-    const result = await page.waitForURL("**/r/*", { timeout: 180_000 }).then(() => true, () => false);
+    const result = await page.waitForURL("**/r/*", { timeout: lessonLimit }).then(() => true, () => false);
     if (!result) {
       await end.click();
       await page.waitForURL("**/r/*", { timeout: 15_000 });

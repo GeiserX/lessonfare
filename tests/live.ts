@@ -1,12 +1,19 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { transport } from "./transport.ts";
 import { fundTestWallet } from "./faucet.ts";
+import { isolatedStudent } from "./isolated-student.ts";
 
 const site = process.env.LESSONFARE_TEST_URL ?? "https://lessonfare.geiser.cloud";
 const directory = "test-results/live";
 const fixtureFolder = process.env.LESSONFARE_FIXTURE_DIR;
+const recordDir = process.env.LESSONFARE_RECORD_DIR;
+const withdrawTest = process.env.LESSONFARE_TEST_WITHDRAWAL === "1";
+const captureStarted = Date.now();
+const moments: Record<string, number> = {};
+function mark(event: string) { moments[event] = Date.now() - captureStarted; }
 const holdOnFailure = process.env.LESSONFARE_HOLD_ON_FAILURE === "1";
 type VirtualCredential = {
   credentialId: string;
@@ -27,6 +34,8 @@ const overrides = ingress ? { [proxyHosts[0]]: ingress, [proxyHosts[1]]: ingress
 const tutorTransport = await transport(proxyHosts, overrides);
 const studentTransport = await transport(proxyHosts, overrides);
 const drops = Number(process.env.LESSONFARE_DROPS ?? "1");
+const fullCut = process.env.LESSONFARE_ISOLATED_STUDENT === "1";
+if (fullCut && (!ingress || drops !== 1)) throw new Error("Specify ingress and one drop for the isolated recording.");
 if (!Number.isInteger(drops) || drops < 0 || drops > 20) throw new Error("Choose 0 to 20 outages");
 const launchOptions = {
   args: [
@@ -41,6 +50,7 @@ if (ingress) {
 }
 const launched = holdOnFailure ? await chromium.launchServer({ host: "127.0.0.1", ...launchOptions }) : null;
 const browser = launched ? await chromium.connect(launched.wsEndpoint()) : await chromium.launch(launchOptions);
+const isolated = fullCut ? await isolatedStudent(ingress!, site) : null;
 
 async function open(role: "tutor" | "student", proxy: Awaited<ReturnType<typeof transport>>): Promise<{
   context: BrowserContext;
@@ -48,14 +58,22 @@ async function open(role: "tutor" | "student", proxy: Awaited<ReturnType<typeof 
   preFunding?: Promise<void>;
 }> {
   const statePath = fixtureFolder ? join(fixtureFolder, role + ".json") : undefined;
-  const stateFile = statePath ? Bun.file(statePath) : null;
-  const saved = stateFile && await stateFile.exists() ? await stateFile.json() as SavedBrowser : undefined;
-  const context = await browser.newContext({
+  const stateText = statePath ? await readFile(statePath, "utf8").catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return "";
+  }) : "";
+  const saved = stateText ? JSON.parse(stateText) as SavedBrowser : undefined;
+  const driver = role === "student" && isolated ? isolated.browser : browser;
+  const context = await driver.newContext({
     storageState: saved?.storage,
     permissions: ["camera", "microphone"],
-    proxy: drops ? { server: proxy.url } : undefined,
+    proxy: drops && !fullCut ? { server: proxy.url } : undefined,
+    ...(recordDir ? { viewport: { width: 1040, height: 780 }, recordVideo: {
+      dir: join(recordDir, role), size: { width: 1040, height: 780 },
+    } } : {}),
   });
   const page = await context.newPage();
+  mark(role + "Capture");
   const cdp = await context.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
@@ -119,7 +137,24 @@ async function awaitText(page: Page, selector: string, expected: string, timeout
     (document.querySelector(selector)?.textContent ?? "").includes(expected), { selector, expected }, { timeout });
 }
 
-async function cashOut(page: Page) {
+async function waitForCommit(url: string) {
+  const hash = new URL(url).pathname.split("/").at(-1);
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    const response = await fetch("https://testnet.ckb.dev/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "get_transaction", params: [hash] }),
+      signal: AbortSignal.timeout(5_000),
+    }).then(result => result.json(), () => null);
+    if (response?.result?.tx_status?.status === "committed") return;
+    if (response?.result?.tx_status?.status === "rejected") throw new Error("Testnet transaction rejected: " + hash);
+    await sleep(3_000);
+  }
+  throw new Error("Testnet transaction did not commit: " + hash);
+}
+
+async function cashOut(page: Page, recipient?: string) {
   await page.goto(site + "/teach");
   await page.getByRole("button", { name: "I already have a tutor page" }).click();
   await page.getByRole("button", { name: "View earnings and cash out" }).click({ timeout: 45_000 });
@@ -127,21 +162,45 @@ async function cashOut(page: Page) {
   await page.getByRole("button", { name: "Cash out to your passkey account" }).click({ timeout: 45_000 });
   const settlement = page.getByRole("link", { name: "Track settlement" });
   await settlement.waitFor({ timeout: 190_000 });
-  console.log("cash-out", await settlement.getAttribute("href"));
+  mark("cashOut");
+  if (recordDir) await page.screenshot({ path: join(recordDir, "cash-out.png") });
+  const closeURL = (await settlement.getAttribute("href"))!;
+  console.log("cash-out", closeURL);
+  if (!recipient) return;
+  await waitForCommit(closeURL);
+  await page.getByRole("button", { name: "Back to your tutor page" }).click();
+  await page.getByRole("button", { name: "View earnings and cash out" }).click();
+  await page.getByText("Send settled CKB to another address").click();
+  await page.getByLabel("Recipient’s testnet address").fill(recipient);
+  await page.getByLabel("Send all settled CKB after the network fee").check();
+  page.once("dialog", dialog => void dialog.accept());
+  await page.getByRole("button", { name: "Send test CKB" }).click();
+  const transfer = page.getByRole("link", { name: "Track transfer" });
+  await transfer.waitFor({ timeout: 35_000 });
+  const transferURL = (await transfer.getAttribute("href"))!;
+  await waitForCommit(transferURL);
+  console.log("withdrawal committed", transferURL);
 }
 
 try {
   await mkdir(directory, { recursive: true });
   const tutor = await open("tutor", tutorTransport);
   await tutor.page.goto(site);
+  if (recordDir) await tutor.page.screenshot({ path: join(recordDir, "landing.png") });
   if (!await tutor.page.evaluate(() => crossOriginIsolated)) throw new Error("Cross-origin isolation is disabled");
   await tutor.page.getByRole("link", { name: "I teach" }).click();
   await tutor.page.getByLabel("Display name").fill("Lessons with Mira");
   await tutor.page.getByLabel("Languages").fill("English");
+  if (recordDir) {
+    await tutor.page.getByLabel("Rate per minute in test CKB").fill(".20");
+    await tutor.page.getByLabel("Free first minutes").fill("2");
+    await tutor.page.screenshot({ path: join(recordDir, "tutor-setup.png") });
+  }
   await tutor.page.getByRole("button", { name: "Create with passkey" }).click();
   await tutor.page.locator("#share-link").waitFor({ timeout: 45_000 });
   const link = await tutor.page.locator("#share-link").inputValue();
   console.log("tutor link created", link);
+  if (recordDir) await tutor.page.screenshot({ path: join(recordDir, "tutor-link.png") });
   await tutor.preFunding;
   await tutor.page.getByRole("checkbox", { name: "I'm available now" }).check();
   await awaitText(tutor.page, "#progress", "available for a lesson", 190_000);
@@ -152,9 +211,17 @@ try {
     await tutor.page.screenshot({ path: directory + "/cash-out.png" });
   } else {
     const student = await open("student", studentTransport);
+    const studentAddress = withdrawTest ? student.page.waitForResponse(response =>
+      response.url() === site + "/api/session" && response.request().method() === "POST" && response.ok(),
+    { timeout: 90_000 }).then(response => response.json()).then(data => data.wallet as string) : null;
+    void studentAddress?.catch(() => undefined);
     await student.page.goto(link);
     await student.page.getByLabel("Your display name").fill("Ada");
     await student.page.getByRole("button", { name: "Continue with passkey" }).click();
+    if (recordDir) {
+      await student.page.locator("#account-progress").waitFor({ timeout: 40_000 });
+      await student.page.screenshot({ path: join(recordDir, "student-setup.png") });
+    }
     if (student.preFunding) {
       await student.preFunding;
       await student.page.reload();
@@ -164,7 +231,12 @@ try {
     await student.page.getByRole("button", { name: /^(Get 10 test CKB and request lesson|Request lesson)$/i }).click({ timeout: 190_000 });
     await tutor.page.getByRole("button", { name: "Accept lesson" }).click({ timeout: 35_000 });
     console.log("lesson accepted");
-    await awaitText(tutor.page, "#call-status", "Payments live", 60_000);
+    if (recordDir) {
+      await awaitText(tutor.page, "#call-status", "Free minutes");
+      mark("freeMinutes");
+    }
+    await awaitText(tutor.page, "#call-status", "Payments live", recordDir ? 185_000 : 60_000);
+    mark("paymentsLive");
     await awaitText(student.page, "#call-status", "Payments live", 15_000);
     for (const peer of [student, tutor]) {
       await peer.page.waitForFunction(() => {
@@ -205,7 +277,7 @@ try {
       const last = cadence.readings.at(-1);
       const paidToWall = first && last && last.at > first.at
         ? (last.paidSeconds - first.paidSeconds) * 1_000 / (last.at - first.at) : 0;
-      await Bun.write(directory + "/cadence.json", JSON.stringify({ ...cadence, paidToWall }, null, 2) + "\n");
+      await writeFile(directory + "/cadence.json", JSON.stringify({ ...cadence, paidToWall }, null, 2) + "\n");
       console.log("steady paid/wall ratio", paidToWall, "interruptions", cadence.interruptions.length);
       if (paidToWall < .98 || cadence.interruptions.length) throw new Error("Steady lesson payments fell behind");
     }
@@ -225,32 +297,35 @@ try {
     const outages = [];
     let outageFailure: unknown;
     for (let i = 0; i < drops; i++) {
-      const seconds = [5, 15, 30][i % 3];
+      const seconds = fullCut ? 15 : [5, 15, 30][i % 3];
       const dropTutor = i % 2 !== 0;
-      const network = dropTutor ? tutorTransport : studentTransport;
+      const network = isolated ?? (dropTutor ? tutorTransport : studentTransport);
       const online = dropTutor ? student.page : tutor.page;
       const disconnectedAt = Date.now();
       const initialPaid = await online.locator("#paid-time").textContent();
-      network.cut();
+      mark("networkCut");
+      await network.cut();
       try {
         await awaitText(online, "#call-status", "Connection lost", 6_000);
         const pausedAfterMs = Date.now() - disconnectedAt;
         await new Promise(resolve => setTimeout(resolve, Math.max(0, seconds * 1_000 - pausedAfterMs)));
         const pausedPaid = await online.locator("#paid-time").textContent();
         if (initialPaid !== pausedPaid) throw new Error("Paid time changed during the disconnected interval.");
-        network.restore();
+        mark("networkRestore");
+        await network.restore();
         await online.waitForFunction(previous => document.querySelector("#paid-time")?.textContent !== previous,
           pausedPaid, { timeout: 70_000 });
+        mark("networkRecovered");
         const restored = { seconds, role: dropTutor ? "tutor" : "student", pausedAfterMs };
         outages.push(restored);
         console.log("recovered", JSON.stringify(restored));
-        await Bun.write(directory + "/outages.json", JSON.stringify(outages, null, 2) + "\n");
+        await writeFile(directory + "/outages.json", JSON.stringify(outages, null, 2) + "\n");
       } catch (error) {
         outageFailure = error;
         console.error("Outage rehearsal stopped after " + outages.length + " successful recoveries", error);
         break;
       } finally {
-        network.restore();
+        await network.restore();
       }
     }
 
@@ -260,6 +335,7 @@ try {
       tutor.page.waitForURL("**/r/*"),
       student.page.waitForURL("**/r/*"),
     ]);
+    mark("receipt");
     if (tutor.page.url() !== student.page.url()) throw new Error("The two browsers received different receipts");
     const receipt = await tutor.page.locator(".receipt").innerText();
     const confirmed = receipt.match(/Payments confirmed by both sides · (\d+) of (\d+)/);
@@ -269,7 +345,7 @@ try {
     await tutor.page.screenshot({ path: directory + "/receipt.png" });
     console.log("shared receipt", tutor.page.url());
 
-    await cashOut(tutor.page);
+    await cashOut(tutor.page, studentAddress ? await studentAddress : undefined);
     await tutor.page.screenshot({ path: directory + "/cash-out.png" });
     if (outageFailure) throw outageFailure;
   }
@@ -284,13 +360,20 @@ try {
   if (launched) {
     await writeFile(directory + "/browser-checkpoint", launched.wsEndpoint(), { mode: 0o600 });
     console.error("Browser checkpoint is available on the test machine for four minutes.");
-    await Bun.sleep(240_000);
+    await sleep(240_000);
   }
   throw error;
 } finally {
   for (const save of saveBrowserFixtures) await save().catch(() => undefined);
+  if (recordDir) {
+    for (const context of [...browser.contexts(), ...(isolated?.browser.contexts() ?? [])]) {
+      await context.close().catch(() => undefined);
+    }
+  }
   await browser.close();
+  if (isolated) await isolated.close();
   await launched?.close();
   studentTransport.close();
   tutorTransport.close();
+  if (recordDir) await writeFile(join(recordDir, "moments.json"), JSON.stringify(moments, null, 2) + "\n");
 }
