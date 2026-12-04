@@ -144,7 +144,7 @@ export function currentInvoice(id: string): Invoice | null {
     WHERE lesson_id = ? AND abandoned = 0 AND (paid_at IS NULL OR received_at IS NULL)
     ORDER BY rowid LIMIT 1
   `).get(id);
-  return row ? { hash: row.hash, address: row.address, amount: row.amount, sent: row.sent_at !== null } : null;
+  return row ? { hash: row.hash, address: row.address, amount: row.amount, sent: row.sent_at !== null, sentAt: row.sent_at } : null;
 }
 
 export function lessonView(lesson: LessonRow): Lesson {

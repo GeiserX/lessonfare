@@ -50,6 +50,7 @@ export type Invoice = {
   address: string;
   amount: number;
   sent: boolean;
+  sentAt: number | null;
 };
 
 export type Session = { tutor: Tutor | null; wallet: string; creditAvailable: boolean };

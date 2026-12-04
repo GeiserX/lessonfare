@@ -30,6 +30,7 @@ export class Call {
   private began = false;
   private routeProbed = false;
   private hopHint: HopHint | null = null;
+  private invoiceExpiryDelta?: string;
   private balance = 0;
   private paidIdentities = new Map<string, number>();
   private readonly lifetime = new AbortController();
@@ -168,6 +169,24 @@ export class Call {
     this.remoteOnline = peerOnline;
   }
 
+  private paymentParams(invoice: Invoice) {
+    // Fiber 0.10.1 rejects hop hints on ordinary invoices. A hinted payment
+    // uses the verified invoice fields and the tutor settles the same hash.
+    const target = this.hopHint ? {
+      target_pubkey: this.snapshot.peer,
+      payment_hash: invoice.hash,
+      amount: hex(invoice.amount),
+      final_tlc_expiry_delta: this.invoiceExpiryDelta,
+      hop_hints: [this.hopHint],
+    } : { invoice: invoice.address };
+    return {
+      ...target,
+      timeout: "0x4",
+      max_fee_rate: "0x19",
+      max_fee_amount: feeLimit(invoice.amount),
+    };
+  }
+
   async pay(invoice: Invoice) {
     if (this.working || !this.payable()) {
       this.send({ type: "not-sent", hash: invoice.hash });
@@ -175,13 +194,7 @@ export class Call {
     }
     this.working = true;
     try {
-      const result = await this.wallet.rpc<{ payment_hash: string }>("send_payment", {
-        invoice: invoice.address,
-        timeout: "0x4",
-        max_fee_rate: "0x19",
-        max_fee_amount: feeLimit(invoice.amount),
-        ...(this.hopHint ? { hop_hints: [this.hopHint] } : {}),
-      });
+      const result = await this.wallet.rpc<{ payment_hash: string }>("send_payment", this.paymentParams(invoice));
       if (result.payment_hash !== invoice.hash) throw new Error("Unexpected payment identifier");
       this.problem("");
     } catch {
@@ -318,22 +331,27 @@ export class Call {
           return;
         }
         const { invoice: parsed } = await this.wallet.rpc<{
-          invoice: { data: { payment_hash: string; attrs: { payee_public_key?: string }[] }; amount: string };
+          invoice: { data: { payment_hash: string; attrs: {
+            payee_public_key?: string;
+            final_htlc_minimum_expiry_delta?: string;
+          }[] }; amount: string };
         }>("parse_invoice", { invoice: invoice.address });
         const payee = parsed.data.attrs.find(attr => attr.payee_public_key)?.payee_public_key;
         if (Number(parsed.amount) !== invoice.amount || parsed.data.payment_hash !== invoice.hash ||
             payee !== this.snapshot.peer) throw new Error("The requested payment changed.");
+        this.invoiceExpiryDelta = parsed.data.attrs.find(attr =>
+          attr.final_htlc_minimum_expiry_delta)?.final_htlc_minimum_expiry_delta;
         if (!this.routeProbed) {
-          const { hint } = await api<{ hint: HopHint | null }>("lesson-route", { id: lesson.id });
-          this.hopHint = hint;
-          await this.wallet.rpc("send_payment", {
-            invoice: invoice.address,
-            max_fee_rate: "0x19",
-            max_fee_amount: feeLimit(invoice.amount),
-            timeout: "0x4",
-            ...(hint ? { hop_hints: [hint] } : {}),
-            dry_run: true,
-          });
+          this.hopHint = null;
+          try {
+            await this.wallet.rpc("send_payment", { ...this.paymentParams(invoice), dry_run: true });
+          } catch (error) {
+            if (!/no path found|failed to build route/i.test(String(error))) throw error;
+            const { hint } = await api<{ hint: HopHint | null }>("lesson-route", { id: lesson.id });
+            if (!hint) throw error;
+            this.hopHint = hint;
+            await this.wallet.rpc("send_payment", { ...this.paymentParams(invoice), dry_run: true });
+          }
           this.routeProbed = true;
         }
         if (this.payable()) {
@@ -358,7 +376,19 @@ export class Call {
         this.send({ type: "paid", hash: invoice.hash, fee: already });
         return;
       }
-      const payment = await this.wallet.rpc<{ status: string; fee: string }>("get_payment", { payment_hash: invoice.hash });
+      const payment = await this.wallet.rpc<{ status: string; fee: string }>(
+        "get_payment", { payment_hash: invoice.hash },
+      ).catch(error => {
+        if (invoice.sentAt !== null && Date.now() - invoice.sentAt > 6_000 &&
+            /not found|does not exist/i.test(String(error))) {
+          // The socket may have dropped before the send instruction arrived.
+          // Retry the same invoice only after the payer confirms no attempt exists.
+          this.send({ type: "not-sent", hash: invoice.hash });
+          return null;
+        }
+        throw error;
+      });
+      if (!payment) return;
       if (/^success$/i.test(payment.status)) {
         const fee = Number(BigInt(payment.fee));
         this.paidIdentities.set(invoice.hash, fee);
