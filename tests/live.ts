@@ -10,6 +10,7 @@ const site = process.env.LESSONFARE_TEST_URL ?? "https://lessonfare.geiser.cloud
 const directory = "test-results/live";
 const fixtureFolder = process.env.LESSONFARE_FIXTURE_DIR;
 const recordDir = process.env.LESSONFARE_RECORD_DIR;
+const cutEvidence = process.env.LESSONFARE_CUT_EVIDENCE;
 const withdrawTest = process.env.LESSONFARE_TEST_WITHDRAWAL === "1";
 const captureStarted = Date.now();
 const moments: Record<string, number> = {};
@@ -154,6 +155,18 @@ async function waitForCommit(url: string) {
   throw new Error("Testnet transaction did not commit: " + hash);
 }
 
+async function waitForRehearsal(path: string) {
+  const deadline = Date.now() + 20 * 60_000;
+  while (Date.now() < deadline) {
+    const evidence = await readFile(path, "utf8").then(text => JSON.parse(text), () => null);
+    if (evidence?.outages?.length >= 20 && evidence.outages.every(
+      (cut: { videoBytesDuringCut: number }) => cut.videoBytesDuringCut === 0,
+    )) return;
+    await sleep(5_000);
+  }
+  throw new Error("The 20-cut network rehearsal did not finish in time for the recording.");
+}
+
 async function cashOut(page: Page, recipient?: string) {
   await page.goto(site + "/teach");
   await page.getByRole("button", { name: "I already have a tutor page" }).click();
@@ -296,6 +309,7 @@ try {
 
     const outages = [];
     let outageFailure: unknown;
+    if (cutEvidence) await waitForRehearsal(cutEvidence);
     for (let i = 0; i < drops; i++) {
       const seconds = fullCut ? 15 : [5, 15, 30][i % 3];
       const dropTutor = i % 2 !== 0;

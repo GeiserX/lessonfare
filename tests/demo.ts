@@ -77,7 +77,9 @@ async function channelStates() {
 }
 
 try {
-  await page.goto(site);
+  await page.goto(site, { waitUntil: "domcontentloaded" }).catch(async error => {
+    if (!await page.getByRole("link", { name: "Try a demo lesson" }).isVisible().catch(() => false)) throw error;
+  });
   await page.screenshot({ path: directory + "/landing.png" });
   await page.getByRole("link", { name: "Try a demo lesson" }).click();
   await page.getByRole("heading", { name: "LessonFare demo tutor", exact: true }).waitFor();
