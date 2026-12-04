@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   channelsFor, creditEnabled, grant, grantStatus, hubRpc, needsGrant, openChannel,
-  prepareFunding, rebroadcast, sendCredit,
+  prepareFunding, rebroadcast, sendCredit, type Channel,
 } from "./hub.ts";
 import { type Account, db, findTutor } from "./store.ts";
 
@@ -59,6 +59,19 @@ function reserve(account: Account, ip: string, kind: Kind) {
 
 export class CreditError extends Error {}
 
+async function releaseStalledFunding(pubkey: string, channels: Channel[]) {
+  const channel = channels.find(row => ["NegotiatingFunding", "CollaboratingFundingTx"].includes(row.state.state_name));
+  if (!channel || Date.now() - Number(channel.created_at) < 75_000) return false;
+  // A negotiated transaction can have an outpoint before either wallet signs.
+  if (channel.channel_outpoint) {
+    const status = await grantStatus(channel.channel_outpoint.slice(0, 66));
+    if (status && status !== "unknown" && status !== "rejected") return false;
+  }
+  await hubRpc("abandon_channel", { channel_id: channel.channel_id });
+  db.query("DELETE FROM opening WHERE pubkey = ?").run(pubkey);
+  return true;
+}
+
 export async function requestChannel(account: Account, ip: string) {
   return serialized(async () => {
     const channels = await channelsFor(account.pubkey);
@@ -86,15 +99,7 @@ export async function requestChannel(account: Account, ip: string) {
     const negotiating = channels.find(channel => /awaiting|negotiating|funding|signing/i.test(
       channel.state.state_name,
     ));
-    const unsigned = negotiating && !negotiating.channel_outpoint &&
-      ["NegotiatingFunding", "CollaboratingFundingTx"].includes(negotiating.state.state_name);
-    if (unsigned && Date.now() - Number(negotiating.created_at) >= 75_000) {
-      // The peer stopped before funding signatures. Keep submitted funding
-      // transactions intact and retry only the negotiation that cannot finish.
-      await hubRpc("abandon_channel", { channel_id: negotiating.channel_id });
-      db.query("DELETE FROM opening WHERE pubkey = ?").run(account.pubkey);
-      return { phase: "connecting", closed };
-    }
+    if (await releaseStalledFunding(account.pubkey, channels)) return { phase: "connecting", closed };
 
     if (pending && !latestFailure && Date.now() - pending.created_at < 180_000) {
       return { phase: "accept", temporaryId: pending.id, closed };
@@ -123,6 +128,17 @@ export async function requestChannel(account: Account, ip: string) {
     }
 
     if (!await needsGrant(funding)) {
+      // An abandoned tab may leave the hub's spendable input reserved.
+      const stale = db.query<{ pubkey: string }, [number, string]>(`
+        SELECT pubkey FROM opening WHERE created_at < ? AND pubkey != ?
+      `).all(Date.now() - 75_000, account.pubkey);
+      for (const { pubkey } of stale) {
+        const other = await channelsFor(pubkey);
+        if (!await releaseStalledFunding(pubkey, other) &&
+            !other.some(row => /negotiating|collaborating|signing|awaiting/i.test(row.state.state_name))) {
+          db.query("DELETE FROM opening WHERE pubkey = ?").run(pubkey);
+        }
+      }
       const result = await openChannel(account.pubkey, Boolean(findTutor(account.pubkey))).catch(error => {
         if (/waiting for peer to send Init message/i.test(String(error))) return null;
         throw error;
