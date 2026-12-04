@@ -80,3 +80,8 @@ balance increased after each payment. Each payment sent 0.01 CKB and paid a
 2% forwarding fee of 0.0002 CKB. The median took 290 ms and the 95th percentile
 took 315 ms, measured from payment request to browser confirmation.
 [Payment hashes and timings](evidence/ckb-baseline.json)
+
+A separate cash-out from the hosted tutor page closed cooperatively and
+committed on CKB testnet. The app displayed the settlement link after
+confirmation.
+[Confirmed cash-out](https://pudge.explorer.nervos.org/transaction/0x95a6613fe4e6acc3d810890e739049639f42611cf671a92d846f88d4384e6da4)

@@ -309,13 +309,31 @@ async function startStudy() {
       await Bun.sleep(Math.max(0, start + duration * 1_000 - performance.now()));
       relay.restore();
       await waitFor(async () => {
-        if (canPay()) return true;
+        if (canPay()) {
+          const { peers } = await fnn<{ peers: { pubkey: string }[] }>("peer", "list_peers");
+          if (peers.some(peer => peer.pubkey === dropped.pubkey)) return true;
+        }
         await rpc(dropped.page, "connect_peer", { address: dropped.multiaddr, save: true }).catch(() => undefined);
         await Bun.sleep(750);
         return false;
-      }, 30_000);
+      }, 35_000);
+      await Bun.sleep(4_000);
       const afterCut = (await getChannels(dropped.pubkey)).channels.find(row => row.channel_id === channel);
-      const after = await onePayment(student.page, tutor.page, tutor.pubkey, tutorChannel).catch(error => ({ error: String(error) }));
+      const resumed = await waitFor(async () => {
+        if (!canPay()) return false;
+        try {
+          await rpc(student.page, "send_payment", {
+            target_pubkey: tutor.pubkey, amount, keysend: true, dry_run: true, ...paymentLimit,
+          });
+          return true;
+        } catch {
+          await Bun.sleep(750);
+          return false;
+        }
+      }, 30_000).catch(() => false);
+      const after = resumed
+        ? await onePayment(student.page, tutor.page, tutor.pubkey, tutorChannel).catch(error => ({ error: String(error) }))
+        : { error: "No route after reconnect" };
       const result = {
         sample: sample + 1, duration, dropped: dropped === student ? "student" : "tutor",
         channel, noTlcInFlight, blocked, state: afterCut?.state, before, after,
