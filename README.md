@@ -10,8 +10,9 @@ takes a break. Both people get the same receipt.
 
 1. Choose **Try a demo lesson**. Enter a name and continue with a passkey.
 2. Check your camera, microphone and speaker while your payment account
-   opens. Your first account needs CKB testnet confirmations. Allow about
-   two minutes. Returning students can get to the call in about a minute.
+   opens. Your first account needs CKB testnet confirmations. Allow two
+   to three minutes. Returning students can try the call in under a
+   minute.
 3. Choose **Get 10 test CKB and request lesson**. The automated demo tutor
    accepts the call. Let a few payments settle, then choose **End lesson**
    and open **Show payments** on the receipt.

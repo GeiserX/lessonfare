@@ -190,6 +190,12 @@ the tutor host was under heavy load. The five-second target depends on
 both browsers processing payments on time.
 [Current-release cadence data](evidence/hosted/cadence-current-release.json)
 
+After the demo tutor switched to a private channel, a new student took
+140 seconds from passkey to first payment. The same student repeated the
+lesson in the same browser. The next passkey-to-payment interval was
+6 seconds.
+[New and returning student timings](evidence/hosted/demo-onboarding.json)
+
 ## Network detachment rehearsal on December 4
 
 The test host detached the student container from its Docker network 20

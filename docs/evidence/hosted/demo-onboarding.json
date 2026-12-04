@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-04",
+  "release": "734b5f7",
+  "browser": "Playwright Chromium",
+  "from": "Continue with passkey",
+  "to": "Payments live",
+  "newAccountMs": 139645,
+  "returningAccountMs": 6022,
+  "receipt": "https://lessonfare.geiser.cloud/r/0336124d-0b25-42dd-91d1-ecb985945144"
+}
