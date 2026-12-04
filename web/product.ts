@@ -132,6 +132,28 @@ function waiting(lesson: Lesson, role: Role) {
   });
 }
 
+async function profilePhoto(file: FormDataEntryValue | null) {
+  if (!(file instanceof File) || !file.size) return null;
+  if (file.size > 12_000_000) throw new Error("Choose a photo smaller than 12 MB.");
+  const source = await createImageBitmap(file).catch(() => {
+    throw new Error("Choose a JPEG, PNG or WebP photo.");
+  });
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    const size = Math.min(source.width, source.height);
+    canvas.getContext("2d")!.drawImage(source, (source.width - size) / 2,
+      (source.height - size) / 2, size, size, 0, 0, canvas.width, canvas.height);
+    const photo = canvas.toDataURL("image/webp", .66);
+    if (!photo.startsWith("data:image/webp;") || photo.length > 9_000) {
+      throw new Error("Choose a smaller JPG, PNG or WebP photo.");
+    }
+    return photo;
+  } finally {
+    source.close();
+  }
+}
+
 export function teach() {
   app.innerHTML = `
     <section class="panel stack">
@@ -140,6 +162,7 @@ export function teach() {
         <label>Display name<input name="name" required maxlength="48" autocomplete="nickname"></label>
         <label>One-line introduction<input name="bio" maxlength="160" placeholder="Conversation practice for adults"></label>
         <label>Languages<input name="languages" required maxlength="90" placeholder="English"></label>
+        <label>Profile photo (optional)<input name="photo" type="file" accept="image/jpeg,image/png,image/webp"></label>
         <div class="fields">
           <label>Rate per minute in test CKB<input name="rate" type="number" min=".01" max="5" step=".01" value=".12" required></label>
           <label>Free first minutes<input name="free" type="number" min="0" max="10" step="1" value="0" required></label>
@@ -161,6 +184,7 @@ export function teach() {
         const fields = new FormData(form);
         tutor = await api<Tutor>("tutor", {
           name: fields.get("name"), bio: fields.get("bio"), languages: fields.get("languages"),
+          photo: await profilePhoto(fields.get("photo")),
           rate: Math.round(Number(fields.get("rate")) * BASE), freeMinutes: Number(fields.get("free")),
         });
       }
@@ -300,6 +324,7 @@ export async function tutorCard(handle: string) {
     app.innerHTML = `
       <section class="panel stack">
         <p class="eyebrow"><span class="dot"></span> ${tutor.available ? "Available now" : "Away right now"}</p>
+        ${tutor.photo ? `<img class="tutor-photo" src="${html(tutor.photo)}" width="112" height="112" alt="">` : ""}
         <h1>${html(tutor.name)}</h1>
         ${tutor.bio ? "<p>" + html(tutor.bio) + "</p>" : ""}
         <p>${html(tutor.languages)} · ${amountText(tutor.rate)}/min · ${amountText(tutor.rate * 60)}/hour</p>

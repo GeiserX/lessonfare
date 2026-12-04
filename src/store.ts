@@ -21,6 +21,7 @@ db.exec(`
     name TEXT NOT NULL,
     bio TEXT NOT NULL,
     languages TEXT NOT NULL,
+    photo TEXT,
     rate INTEGER NOT NULL,
     free_minutes INTEGER NOT NULL,
     available INTEGER NOT NULL DEFAULT 0
@@ -70,6 +71,9 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS sponsor_day ON sponsor(funded_at, pubkey, ip_hash);
 `);
 
+const tutorColumns = db.query<{ name: string }, []>("PRAGMA table_info(tutor)").all();
+if (!tutorColumns.some(column => column.name === "photo")) db.exec("ALTER TABLE tutor ADD COLUMN photo TEXT");
+
 export type Account = {
   pubkey: string;
   funding_key: string;
@@ -109,7 +113,7 @@ export type TickRow = {
 
 export function findTutor(key: string, byHandle = false) {
   const row = db.query<Omit<Tutor, "available"> & { pubkey: string; available: number }, [string]>(`
-    SELECT pubkey, handle, name, bio, languages, rate, free_minutes AS freeMinutes, available
+    SELECT pubkey, handle, name, bio, languages, photo, rate, free_minutes AS freeMinutes, available
     FROM tutor WHERE ${byHandle ? "handle" : "pubkey"} = ?
   `).get(key);
   if (!row) return null;

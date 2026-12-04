@@ -8,6 +8,7 @@ import { db, findLesson, findTutor } from "./store.ts";
 const SLUG = /^[a-z0-9-]{1,70}$/;
 const UUID = /^[0-9a-f-]{36}$/;
 const cookieName = "lf_session";
+const PHOTO = /^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/;
 
 export function isSameOrigin(request: Request) {
   const target = process.env.LESSONFARE_ORIGIN ?? new URL(request.url).origin;
@@ -33,10 +34,13 @@ function parseTutor(input: Record<string, unknown>) {
   const languages = field(input.languages, 90);
   const rate = input.rate;
   const free = input.freeMinutes;
+  const photo = input.photo;
+  if (photo !== undefined && photo !== null &&
+      (typeof photo !== "string" || photo.length > 9_000 || !PHOTO.test(photo))) return null;
   if (!name || bio === null || !languages || typeof rate !== "number" || !Number.isSafeInteger(rate) ||
       rate < BASE / 100 || rate > BASE * 5 || typeof free !== "number" ||
       !Number.isInteger(free) || free < 0 || free > 10) return null;
-  return { name, bio, languages, rate, free };
+  return { name, bio, languages, photo: typeof photo === "string" ? photo : null, rate, free };
 }
 
 function handleFor(name: string) {
@@ -71,7 +75,7 @@ export async function api(request: Request, path: string, ip: string): Promise<R
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
   if (!isSameOrigin(request)) return json({ error: "Open LessonFare in its own tab." }, 403);
   const text = await request.text();
-  if (text.length > 8_192) return json({ error: "Request is too large." }, 413);
+  if (text.length > 12_288) return json({ error: "Request is too large." }, 413);
   let data: Record<string, unknown>;
   try {
     data = JSON.parse(text);
@@ -101,10 +105,10 @@ export async function api(request: Request, path: string, ip: string): Promise<R
     const form = parseTutor(data);
     if (!form) return json({ error: "Check your name, languages, rate and free minutes." }, 400);
     db.query(`
-      INSERT INTO tutor(pubkey, handle, name, bio, languages, rate, free_minutes) VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO tutor(pubkey, handle, name, bio, languages, photo, rate, free_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(pubkey) DO UPDATE SET name=excluded.name, bio=excluded.bio, languages=excluded.languages,
-      rate=excluded.rate, free_minutes=excluded.free_minutes
-    `).run(account.pubkey, handleFor(form.name), form.name, form.bio, form.languages, form.rate, form.free);
+      photo=coalesce(excluded.photo, tutor.photo), rate=excluded.rate, free_minutes=excluded.free_minutes
+    `).run(account.pubkey, handleFor(form.name), form.name, form.bio, form.languages, form.photo, form.rate, form.free);
     return json(findTutor(account.pubkey)?.card);
   }
   if (path === "/api/available") {

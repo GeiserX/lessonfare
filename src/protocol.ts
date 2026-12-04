@@ -18,6 +18,7 @@ export type Tutor = {
   name: string;
   bio: string;
   languages: string;
+  photo: string | null;
   rate: number;
   freeMinutes: number;
   available: boolean;

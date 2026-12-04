@@ -90,3 +90,4 @@ main:has(.call) { align-items: start; padding-block: clamp(1rem, 3vw, 2rem); }
 body:has(.call) .header { padding-block: .75rem; }
 .call h1 { font-size: clamp(1.8rem, 4vw, 3rem); }
 .call video { max-height: 42dvh; object-fit: contain; }
+.tutor-photo { width: 7rem; height: 7rem; object-fit: cover; border-radius: .75rem; }
