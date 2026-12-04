@@ -22,10 +22,17 @@ function output(text: string) {
 }
 
 function message(error: unknown) {
+  if (!(error instanceof Error)) return "Try again in a moment.";
   if (error instanceof DOMException && ["NotAllowedError", "NotFoundError"].includes(error.name)) {
     return "Allow access to your camera and mic or passkey, then try again.";
   }
-  return error instanceof Error ? error.message : "Try again in a moment.";
+  if (error.name === "TimeoutError" || /timed out|failed to fetch/i.test(error.message)) {
+    return "The connection took too long. Try again in a moment.";
+  }
+  if (/ErrorObject|RPC error|failed to init contracts|sharedarraybuffer/i.test(error.message)) {
+    return "LessonFare could not open your payment account. Try again in a moment.";
+  }
+  return error.message;
 }
 
 function handleSocket(message: Message) {
