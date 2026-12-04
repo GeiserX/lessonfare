@@ -24,7 +24,14 @@ a fresh challenge before it sponsors an account.
 The treasury sends CKB to the browser's derived address. The hub opens the
 channel and the browser contributes 100 CKB. The server waits for a confirmed
 funding transaction and limits grants by passkey, network address and day.
+The hub spaces out new channel requests so funding transactions have time
+to spend their inputs. The app retries an interrupted negotiation with the
+funds already in the browser's account.
 Once the student's channel is ready, the hub sends the demo credit over Fiber.
+
+The automated demo assigns an available tutor when the student requests
+the lesson. Each tutor has a separate persistent browser profile. Chromium
+keeps the current Fiber channel state in that profile across restarts.
 
 The tutor creates an invoice for five seconds. The student checks its amount,
 recipient and hash, then runs a route probe before the first payment. The
@@ -99,12 +106,16 @@ A separate check covers a stalled channel recovery after five minutes.
 
 ## Run the checks
 
-- `bun run check` checks types and runs the heartbeat tests.
+- `bun run check` checks types, heartbeat gating and account reconnects.
 - `bun tests/live.ts` opens two Chrome contexts on the hosted site. Both
   contexts use virtual passkeys and synthetic camera and microphone input.
 - `bun run test:outages` runs two browser nodes through the testnet hub.
   Set `LESSONFARE_HUB_SSH` to the test hub's SSH destination. The check
   requests testnet CKB for the two test wallets.
+- `node tests/onboarding.ts` measures cold account openings on the hosted
+  site. Use `LESSONFARE_OPENINGS` for the number of fresh accounts and
+  `LESSONFARE_OPENINGS_PARALLEL` for the size of each batch. It writes the
+  timings to `test-results/onboarding/openings.json`.
 
 To repeat the outage rehearsal against the real app, run
 `LESSONFARE_DROPS=20 bun tests/live.ts` on a test machine. Each browser has its
