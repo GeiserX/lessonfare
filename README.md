@@ -6,6 +6,8 @@ takes a break. Both people get the same receipt.
 
 [Open LessonFare](https://lessonfare.geiser.cloud/)
 
+[Watch the captioned demo](https://youtu.be/n4iB-uC3Wck)
+
 ## Try a demo lesson
 
 1. Choose **Try a demo lesson**. Enter a name and continue with a passkey.
