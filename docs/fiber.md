@@ -71,3 +71,12 @@ The app shares the hub's network namespace. If GitOps recreates the Fiber hub,
 recreate the LessonFare container so it joins the hub's current namespace.
 The stack mounts the database and treasury key from outside the release
 directory. The treasury key also has a backup in Vaultwarden.
+
+## CKB payments measured on December 4
+
+Two test host browser nodes sent 500 sequential testnet keysend payments through
+the live hub. The payer reported success on all 500 and the tutor's available
+balance increased after each payment. Each payment sent 0.01 CKB and paid a
+2% forwarding fee of 0.0002 CKB. The median took 290 ms and the 95th percentile
+took 315 ms, measured from payment request to browser confirmation.
+[Payment hashes and timings](evidence/ckb-baseline.json)
