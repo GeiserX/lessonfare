@@ -46,3 +46,28 @@ channel if needed. The receipt shows when settlement is pending.
   contexts use virtual passkeys and synthetic camera and microphone input.
 - `bun run test:outages` runs two browser nodes through the testnet hub. It needs
   SSH access to the hub host. It requests testnet CKB for the two test wallets.
+
+To repeat the outage rehearsal against the real app, run
+`LESSONFARE_DROPS=20 bun tests/live.ts` on a test machine. Each browser has its
+own HTTPS tunnel. The test breaks the selected browser's existing HTTPS
+and WebSocket connections and refuses new ones for 5, 15 or 30 seconds.
+Both browsers still verify the site's TLS certificate. The test uses real
+Fiber payments and synthetic video and audio. Its results go in
+`test-results/live/outages.json`.
+
+## Deploy a release
+
+1. Build the committed revision on test host or the test host. Compress the files
+   in `dist/assets` with `gzip -n -k`.
+2. Copy `dist/index.html`, `dist/assets` and `dist/server.js` to a new release
+   directory for the revision on the deployment host.
+3. Point the `lessonfare` stack at the new directory. Commit and push the
+   [stack](https://example.com/lessonfare-deployment)
+   to let the webhook recreate the app.
+4. Check that the public site serves the new revision with both cross-origin
+   isolation headers. Verify that the hub RPC stays on loopback.
+
+The app shares the hub's network namespace. If GitOps recreates the Fiber hub,
+recreate the LessonFare container so it joins the hub's current namespace.
+The stack mounts the database and treasury key from outside the release
+directory. The treasury key also has a backup in Vaultwarden.
