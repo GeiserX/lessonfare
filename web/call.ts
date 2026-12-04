@@ -1,4 +1,4 @@
-import { HEARTBEAT_MS, STALE_AFTER_MS, TICK_MS } from "../src/heartbeat.ts";
+import { HEARTBEAT_MS, PAY_AHEAD_MS, STALE_AFTER_MS, TICK_MS } from "../src/heartbeat.ts";
 import { feeLimit, type HopHint, type Invoice, type Lesson, type Role, hex, tickAmount } from "../src/protocol.ts";
 import { addCredit, amountText, api, channel, duration, ensureChannel, html, pause, type Signal, type Wallet } from "./client.ts";
 
@@ -26,6 +26,7 @@ export class Call {
   private nextWalletCheck = 0;
   private nextAction = 0;
   private working = false;
+  private sending = false;
   private ending = false;
   private began = false;
   private routeProbed = false;
@@ -34,7 +35,7 @@ export class Call {
   private balance = 0;
   private paidIdentities = new Map<string, number>();
   private readonly lifetime = new AbortController();
-  private lastInvoice?: Invoice;
+  private clockOffset: number;
   private status = "";
   private seenPaid = 0;
   private timerStarted = Date.now();
@@ -48,6 +49,7 @@ export class Call {
     private snapshot: Snapshot,
     private readonly finished: (id: string) => void,
   ) {
+    this.clockOffset = snapshot.at - Date.now();
     const other = role === "tutor" ? snapshot.lesson.student : snapshot.lesson.tutor;
     container.innerHTML = `
       <section class="call stack">
@@ -156,7 +158,7 @@ export class Call {
       this.finished(snapshot.lesson.id);
       return;
     }
-    if (snapshot.invoice) this.lastInvoice = snapshot.invoice;
+    this.clockOffset = Math.max(this.clockOffset, snapshot.at - Date.now());
     this.setLease(snapshot.connected, snapshot.peerOnline);
     this.updateMeter();
   }
@@ -188,11 +190,12 @@ export class Call {
   }
 
   async pay(invoice: Invoice) {
-    if (this.working || !this.payable()) {
+    if (this.sending) return;
+    if (!this.payable()) {
       this.send({ type: "not-sent", hash: invoice.hash });
       return;
     }
-    this.working = true;
+    this.sending = true;
     try {
       const result = await this.wallet.rpc<{ payment_hash: string }>("send_payment", this.paymentParams(invoice));
       if (result.payment_hash !== invoice.hash) throw new Error("Unexpected payment identifier");
@@ -208,7 +211,7 @@ export class Call {
         }
       }
     } finally {
-      this.working = false;
+      this.sending = false;
     }
   }
 
@@ -262,7 +265,7 @@ export class Call {
       void this.offer(this.began);
     }
     if (!this.connecting && performance.now() >= this.nextWalletCheck) void this.checkWallet();
-    if (!this.working && performance.now() >= this.nextAction) void this.advance();
+    if (!this.working && !this.sending && performance.now() >= this.nextAction) void this.advance();
   }
 
   private async offer(restart: boolean) {
@@ -309,13 +312,13 @@ export class Call {
     if (!this.ready || !this.socket.connected) return;
     this.working = true;
     try {
-      const invoice = this.snapshot.invoice ?? this.lastInvoice;
+      const invoice = this.snapshot.invoice;
       if (invoice?.sent) {
         await this.confirm(invoice);
         if (this.snapshot.invoice?.sent) return;
       }
       const lesson = this.snapshot.lesson;
-      if (!this.payable() || lesson.freeLeftMs > 0 || lesson.paidUntil > Date.now()) return;
+      if (!this.payable()) return;
       if (this.role === "tutor" && !this.snapshot.invoice) {
         const amount = tickAmount(lesson.rate);
         const preimage = crypto.getRandomValues(new Uint8Array(32)).toHex();
@@ -325,7 +328,8 @@ export class Call {
         this.send({ type: "invoice", hash: ticket.invoice.data.payment_hash, address: ticket.invoice_address, amount });
         return;
       }
-      if (this.role === "student" && invoice && !invoice.sent && !this.startRequested) {
+      if (this.role === "student" && lesson.freeLeftMs <= 0 && this.paidTimeLeft() <= PAY_AHEAD_MS &&
+          invoice && !invoice.sent && !this.startRequested) {
         if (invoice.amount + Number(feeLimit(invoice.amount)) > this.balance) {
           this.problem("Demo balance is low. Add credit to continue.");
           return;
@@ -404,11 +408,16 @@ export class Call {
     if (/^paid$/i.test(received.status)) this.send({ type: "received", hash: invoice.hash });
   }
 
+  private paidTimeLeft() {
+    return this.snapshot.lesson.paidUntil - (Date.now() + this.clockOffset);
+  }
+
   private updateMeter() {
     const lesson = this.snapshot.lesson;
     const now = Date.now();
     const free = lesson.freeLeftMs > 0;
-    const timeLeft = lesson.paidUntil - now;
+    const timeLeft = this.paidTimeLeft();
+    const covered = timeLeft > 0;
     const mediaOn = !this.ending && !lesson.paused && this.rtc() && this.socket.connected && this.remoteOnline &&
       (free || timeLeft > -3_000 && lesson.paidUntil > 0);
     for (const track of this.media.getTracks()) {
@@ -419,8 +428,8 @@ export class Call {
     remote.muted = !mediaOn;
     const label = this.ending ? "Ending your lesson…" : lesson.paused ? "Paused for a break" : !this.rtc() || !this.socket.connected || !this.remoteOnline
       ? now - this.timerStarted < TICK_MS ? "Connecting your lesson…" : "Connection lost. Payments paused."
-      : free ? "Free minutes" : this.recoveryRequested ? "Restoring your payment account…"
-      : timeLeft > 0 ? "Payments live" : "Waiting for payment";
+      : free ? "Free minutes" : covered ? "Payments live"
+      : this.recoveryRequested ? "Restoring your payment account…" : "Waiting for payment";
     if (this.status !== label) {
       this.status = label;
       this.el("call-status").textContent = label;
@@ -446,7 +455,7 @@ export class Call {
 
   private problem(text: string) {
     const error = this.el("call-error");
-    if (error && error.textContent !== text) error.textContent = text;
+    if (error) error.textContent = this.paidTimeLeft() > 0 ? "" : text;
   }
 
   private async topUp() {

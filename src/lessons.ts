@@ -1,5 +1,5 @@
 import type { ServerWebSocket } from "bun";
-import { mayStartTick, STALE_AFTER_MS, TICK_MS } from "./heartbeat.ts";
+import { mayStartTick, PAY_AHEAD_MS, STALE_AFTER_MS, TICK_MS } from "./heartbeat.ts";
 import { HASH, hubRpc } from "./hub.ts";
 import { tickAmount } from "./protocol.ts";
 import {
@@ -41,9 +41,18 @@ function peerOnline(row: LessonRow, key: string, now: number) {
 }
 
 function announce(row: LessonRow) {
-  const lesson = lessonView(row);
-  const invoice = currentInvoice(row.id);
   const now = Date.now();
+  const connected = canPay(row, now);
+  if (row.stage === "active" && !connected && row.paid_hold_at === null) {
+    db.query("UPDATE lesson SET paid_hold_at = ? WHERE id = ?").run(now, row.id);
+    row.paid_hold_at = now;
+  } else if (connected && row.paid_hold_at !== null) {
+    if (row.paid_until > row.paid_hold_at) row.paid_until += now - row.paid_hold_at;
+    db.query("UPDATE lesson SET paid_until = ?, paid_hold_at = NULL WHERE id = ?").run(row.paid_until, row.id);
+    row.paid_hold_at = null;
+  }
+  const lesson = lessonView(row, now);
+  const invoice = currentInvoice(row.id);
   for (const key of participants(row)) {
     send(key, {
       type: "lesson",
@@ -51,7 +60,7 @@ function announce(row: LessonRow) {
       role: roleFor(row, key),
       peer: key === row.tutor_key ? row.student_key : row.tutor_key,
       invoice,
-      connected: canPay(row, now),
+      connected,
       peerOnline: peerOnline(row, key, now),
       at: now,
     });
@@ -146,7 +155,7 @@ function confirm(row: LessonRow, payer: boolean, msg: Record<string, unknown>) {
       : tick.received_at === null && tick.paid_at !== null;
     if (newlyConfirmed && row.stage === "active" && !tick.abandoned) {
       db.query("UPDATE lesson SET paid_until = max(?, paid_until) + ? WHERE id = ?")
-        .run(now, TICK_MS, row.id);
+        .run(row.paid_hold_at ?? now, TICK_MS, row.id);
     }
   })();
   announce(findLesson(row.id)!);
@@ -169,7 +178,7 @@ async function recovery(row: LessonRow, key: string) {
   if (!observed.channels.some(channel => /WAITING_ONCHAIN_SETTLEMENT/i.test(JSON.stringify(channel.state)))) return;
   const invoice = currentInvoice(row.id);
   if (invoice) db.query("UPDATE tick SET abandoned = 1 WHERE hash = ?").run(invoice.hash);
-  db.query("UPDATE lesson SET settlement_pending = 1, paid_until = 0 WHERE id = ?").run(row.id);
+  db.query("UPDATE lesson SET settlement_pending = 1 WHERE id = ?").run(row.id);
   announce(findLesson(row.id)!);
 }
 
@@ -232,14 +241,15 @@ export const signalling = {
         if (previous && now - previous.at < 150 && previous.rtc === msg.rtc && previous.wallet === msg.wallet) break;
         beats.set(key, { at: now, rtc: msg.rtc === true, wallet: msg.wallet === true });
         hearts.set(row.id, beats);
-        send(key, { type: "lease", id: row.id, at: now, connected: canPay(row, now),
+        const connected = canPay(row, now);
+        if ((row.paid_hold_at === null) !== connected) announce(row);
+        send(key, { type: "lease", id: row.id, at: now, connected,
           peerOnline: peerOnline(row, key, now) });
         break;
       }
       case "pause":
         if (active && role === "tutor") {
           db.query("UPDATE lesson SET paused = ? WHERE id = ?").run(Number(msg.paused === true), row.id);
-          hearts.delete(row.id);
           announce(findLesson(row.id)!);
         }
         break;
@@ -248,7 +258,7 @@ export const signalling = {
         break;
       case "claim": {
         if (role !== "student" || !active || row.free_left_ms > 0 || !canPay(row, now) ||
-            row.paid_until > now) break;
+            row.paid_hold_at !== null || row.paid_until > now + PAY_AHEAD_MS) break;
         const current = currentInvoice(row.id);
         if (current && current.hash === msg.hash && !current.sent) {
           db.query("UPDATE tick SET sent_at = ? WHERE hash = ?").run(now, current.hash);

@@ -43,7 +43,8 @@ db.exec(`
     requested_at INTEGER NOT NULL,
     started_at INTEGER,
     ended_at INTEGER,
-    paid_until INTEGER NOT NULL DEFAULT 0
+    paid_until INTEGER NOT NULL DEFAULT 0,
+    paid_hold_at INTEGER
   );
   CREATE INDEX IF NOT EXISTS lesson_participants ON lesson(tutor_key, student_key, stage);
   CREATE TABLE IF NOT EXISTS tick (
@@ -73,6 +74,10 @@ db.exec(`
 
 const tutorColumns = db.query<{ name: string }, []>("PRAGMA table_info(tutor)").all();
 if (!tutorColumns.some(column => column.name === "photo")) db.exec("ALTER TABLE tutor ADD COLUMN photo TEXT");
+const lessonColumns = db.query<{ name: string }, []>("PRAGMA table_info(lesson)").all();
+if (!lessonColumns.some(column => column.name === "paid_hold_at")) {
+  db.exec("ALTER TABLE lesson ADD COLUMN paid_hold_at INTEGER");
+}
 
 export type Account = {
   pubkey: string;
@@ -98,6 +103,7 @@ export type LessonRow = {
   started_at: number | null;
   ended_at: number | null;
   paid_until: number;
+  paid_hold_at: number | null;
 };
 
 export type TickRow = {
@@ -147,7 +153,7 @@ export function currentInvoice(id: string): Invoice | null {
   return row ? { hash: row.hash, address: row.address, amount: row.amount, sent: row.sent_at !== null, sentAt: row.sent_at } : null;
 }
 
-export function lessonView(lesson: LessonRow): Lesson {
+export function lessonView(lesson: LessonRow, now = Date.now()): Lesson {
   const ticks = ticksFor(lesson.id);
   const confirmed = ticks.filter(tick => tick.paid_at !== null && tick.received_at !== null);
   return {
@@ -163,7 +169,9 @@ export function lessonView(lesson: LessonRow): Lesson {
     pausedMs: lesson.paused_ms,
     startedAt: lesson.started_at,
     endedAt: lesson.ended_at,
-    paidUntil: lesson.paid_until,
+    paidUntil: lesson.paid_hold_at !== null && lesson.paid_until > lesson.paid_hold_at
+      ? now + lesson.paid_until - lesson.paid_hold_at
+      : lesson.paid_until,
     paidTicks: confirmed.length,
     pendingTicks: ticks.filter(tick => tick.sent_at !== null && tick.abandoned !== 2 &&
       (tick.paid_at === null || tick.received_at === null)).length,
