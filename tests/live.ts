@@ -7,6 +7,7 @@ import { fundTestWallet } from "./faucet.ts";
 const site = process.env.LESSONFARE_TEST_URL ?? "https://lessonfare.geiser.cloud";
 const directory = "test-results/live";
 const fixtureFolder = process.env.LESSONFARE_FIXTURE_DIR;
+const holdOnFailure = process.env.LESSONFARE_HOLD_ON_FAILURE === "1";
 type VirtualCredential = {
   credentialId: string;
   isResidentCredential: boolean;
@@ -25,13 +26,15 @@ const tutorTransport = await transport(proxyHosts);
 const studentTransport = await transport(proxyHosts);
 const drops = Number(process.env.LESSONFARE_DROPS ?? "1");
 if (!Number.isInteger(drops) || drops < 0 || drops > 20) throw new Error("Choose 0 to 20 outages");
-const browser = await chromium.launch({
+const launched = await chromium.launchServer({
+  host: "127.0.0.1",
   args: [
     "--use-fake-ui-for-media-stream",
     "--use-fake-device-for-media-stream",
     "--autoplay-policy=no-user-gesture-required",
   ],
 });
+const browser = await chromium.connect(launched.wsEndpoint());
 
 async function open(role: "tutor" | "student", proxy: Awaited<ReturnType<typeof transport>>): Promise<{
   context: BrowserContext;
@@ -85,11 +88,12 @@ async function open(role: "tutor" | "student", proxy: Awaited<ReturnType<typeof 
   if (process.env.LESSONFARE_PREFUND_TEST_WALLETS === "1") {
     preFunding = page.waitForResponse(response =>
       response.url() === site + "/api/session" && response.request().method() === "POST" && response.ok(),
-    ).then(async response => {
+    { timeout: 90_000 }).then(async response => {
       const { wallet } = await response.json();
       const hash = await fundTestWallet(wallet);
       console.log("fixture funding committed", hash);
     });
+    void preFunding.catch(() => undefined);
     await page.route("**/api/channel", async route => {
       await preFunding;
       await route.continue();
@@ -230,13 +234,20 @@ try {
   for (const [index, context] of browser.contexts().entries()) {
     const page = context.pages()[0];
     if (!page) continue;
-    console.log("Browser state", index, (await page.locator("main").innerText()).slice(0, 650));
+    const detail = await page.locator("main").innerText({ timeout: 2_000 }).catch(() => "No page content");
+    console.log("Browser state", index, detail.slice(0, 650));
     await page.screenshot({ path: directory + "/failure-" + index + ".png" }).catch(() => undefined);
+  }
+  if (holdOnFailure) {
+    await writeFile(directory + "/browser-checkpoint", launched.wsEndpoint(), { mode: 0o600 });
+    console.error("Browser checkpoint is available on the test machine for four minutes.");
+    await Bun.sleep(240_000);
   }
   throw error;
 } finally {
   for (const save of saveBrowserFixtures) await save().catch(() => undefined);
   await browser.close();
+  await launched.close();
   studentTransport.close();
   tutorTransport.close();
 }
