@@ -18,7 +18,11 @@ const browser = await chromium.launch({
   ],
 });
 
-async function open(proxy: Awaited<ReturnType<typeof transport>>): Promise<{ context: BrowserContext; page: Page }> {
+async function open(proxy: Awaited<ReturnType<typeof transport>>): Promise<{
+  context: BrowserContext;
+  page: Page;
+  preFunding?: Promise<void>;
+}> {
   const context = await browser.newContext({
     permissions: ["camera", "microphone"],
     proxy: drops ? { server: proxy.url } : undefined,
@@ -45,8 +49,9 @@ async function open(proxy: Awaited<ReturnType<typeof transport>>): Promise<{ con
       console.warn(value.slice(0, 600));
     }
   });
+  let preFunding: Promise<void> | undefined;
   if (process.env.LESSONFARE_PREFUND_TEST_WALLETS === "1") {
-    const preFunding = page.waitForResponse(response =>
+    preFunding = page.waitForResponse(response =>
       response.url() === site + "/api/session" && response.request().method() === "POST" && response.ok(),
     ).then(async response => {
       const { wallet } = await response.json();
@@ -64,7 +69,7 @@ async function open(proxy: Awaited<ReturnType<typeof transport>>): Promise<{ con
       console.warn(url.pathname, response.status());
     }
   });
-  return { context, page };
+  return { context, page, preFunding };
 }
 
 async function awaitText(page: Page, selector: string, expected: string, timeout = 30_000) {
@@ -95,6 +100,7 @@ try {
   await tutor.page.locator("#share-link").waitFor({ timeout: 45_000 });
   const link = await tutor.page.locator("#share-link").inputValue();
   console.log("tutor link created", link);
+  await tutor.preFunding;
   await tutor.page.getByRole("checkbox", { name: "I'm available now" }).check();
   await awaitText(tutor.page, "#progress", "available for a lesson", 190_000);
   console.log("tutor account ready");
@@ -107,6 +113,12 @@ try {
     await student.page.goto(link);
     await student.page.getByLabel("Your display name").fill("Ada");
     await student.page.getByRole("button", { name: "Continue with passkey" }).click();
+    if (student.preFunding) {
+      await student.preFunding;
+      await student.page.reload();
+      await student.page.getByLabel("Your display name").fill("Ada");
+      await student.page.getByRole("button", { name: "Continue with passkey" }).click();
+    }
     await student.page.getByRole("button", { name: "Get 10 test CKB and request lesson" }).click({ timeout: 190_000 });
     await tutor.page.getByRole("button", { name: "Accept lesson" }).click({ timeout: 35_000 });
     console.log("lesson accepted");
