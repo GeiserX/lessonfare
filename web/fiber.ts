@@ -24,7 +24,7 @@ export async function openWallet(profile = "lessonfare", hub = HUB) {
   config.setIn(["fiber", "bootnode_addrs"], []);
   config.setIn(["fiber", "announce_listening_addr"], "false");
   config.setIn(["fiber", "auto_accept_channel_ckb_funding_amount"], "0");
-  config.setIn(["ckb", "udt_whitelist"], []);
+  config.setIn(["ckb", "udt_whitelist", 0, "auto_accept_amount"], "0");
   const fiberSecret = await credential.getFiberKeyPair();
   const fundingSecret = await credential.getCkbSecretKey();
   if (!fundingSecret) throw new Error("The passkey does not have a funding account.");
