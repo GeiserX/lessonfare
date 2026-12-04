@@ -29,15 +29,67 @@ The tutor creates an invoice for five seconds. The student checks its amount,
 recipient and hash, then runs a route probe before the first payment. The
 student can send only while both participants report a working call and
 payment connection. The server requires heartbeats less than two seconds old.
+The student asks to pay the next tick when 2.5 seconds of prepaid time
+remain. The server allows one payment in flight per lesson. It carries any
+unused prepaid time through a pause or disconnect.
 
 Each browser reports what its own Fiber node observed. The payer reports the
 fee after `get_payment` succeeds. The tutor reports receipt once
 `get_invoice` returns `Paid`. The receipt counts a payment when both reports
-match. The hub charges a 2% forwarding fee on the way to the tutor.
+match. It also records when the hub's channel balance changes by the amount
+of the tick. The hub charges a 2% forwarding fee on the way to the tutor.
+
+```mermaid
+sequenceDiagram
+  participant S as Student browser
+  participant A as LessonFare
+  participant H as Fiber hub
+  participant T as Tutor browser
+  S->>A: Fresh call and payment heartbeat
+  T->>A: Fresh call and payment heartbeat
+  T->>A: Invoice for 5 seconds
+  A->>S: Amount, hash and invoice
+  S->>S: Check amount, hash and tutor key
+  S->>A: Claim tick within 2.5 seconds of expiry
+  A->>H: Read the tutor channel balance
+  A->>S: Authorize this tick
+  S->>H: Fiber payment
+  H->>T: Forward payment
+  S->>A: Confirm payer success and fee
+  T->>A: Confirm invoice paid
+  A->>H: Check the tutor channel balance again
+  A->>S: Update meter
+  A->>T: Update meter
+```
+
+## Fiber 0.10.1 calls
+
+| Step | Calls and parameters |
+| --- | --- |
+| Open an account | `connect_peer` with the hub address. `open_channel` with the 500 CKB hub contribution and forwarding fee. `accept_channel` with the temporary ID and the browser's 100 CKB contribution. Self-funded browsers may contribute 110 CKB. |
+| Fund the trial | `list_channels` until both sides report ready. `send_payment` with the student's public key, demo amount and `keysend: true`. |
+| Pay one tick | `new_invoice` with testnet currency, amount, expiry and preimage. `parse_invoice` to check hash, amount and recipient. `send_payment` with a route hint, explicit fee limits and a four-second timeout. A dry run checks the route before the first payment and after reconnecting. |
+| Confirm | `get_payment` on the student, `get_invoice` on the tutor and `list_channels` on the hub. |
+| Cash out | `shutdown_channel` with the tutor's shutdown script and `force: false`. |
+
+## Failure modes
 
 A lost connection stops new payments. A dropped channel can leave a payment
 pending on chain. LessonFare tries to reconnect, then opens a replacement
 channel if needed. The receipt shows when settlement is pending.
+
+| Condition | App behavior |
+| --- | --- |
+| Heartbeat older than two seconds | Pause new payments until both browsers report the call and their hub connections again. |
+| Reconnect with a stale route | Check the tutor's peer connection and channel at the hub, then probe the route again. Video can resume free of charge for up to 60 seconds while the payment route recovers. |
+| [Fiber #1791](https://github.com/nervosnetwork/fiber/issues/1791) | A drop during an in-flight payment can force-close a channel. Open a replacement account and show pending settlement on the receipt. |
+| [Fiber #1560](https://github.com/nervosnetwork/fiber/issues/1560) and [#1785](https://github.com/nervosnetwork/fiber/issues/1785) | Retry stalled, unsigned channel negotiations. Keep funded transactions intact while they confirm. |
+| Demo grant limit reached | Show the testnet address and faucet link. The browser can retry after funding. |
+| NAT blocks direct WebRTC | The preview uses STUN and has no TURN relay. A restrictive network can block the call. |
+
+The browser Fiber build has no watchtower. The hub is the browser's
+counterparty in the preview. Watchtower coverage for user channels is
+roadmap work before mainnet.
 
 Fiber 0.10.1 checks for a missing peer acknowledgement after 30 seconds.
 A separate check covers a stalled channel recovery after five minutes.
@@ -82,7 +134,8 @@ Two test host browser nodes sent 500 sequential testnet keysend payments through
 the live hub. The payer reported success on all 500 and the tutor's available
 balance increased after each payment. Each payment sent 0.01 CKB and paid a
 2% forwarding fee of 0.0002 CKB. The median took 290 ms and the 95th percentile
-took 315 ms, measured from payment request to browser confirmation.
+took 315 ms, measured from payment request to browser confirmation. The
+test host reached the hub over the LAN.
 [Payment hashes and timings](evidence/ckb-baseline.json)
 
 A separate cash-out from the hosted tutor page closed cooperatively and
@@ -96,6 +149,8 @@ The two browsers completed a hosted lesson with a manual pause and 20
 connection cuts. Both browsers resumed payments after all 20 cuts. The
 test included seven 5-second cuts, seven 15-second cuts and six 30-second
 cuts. The connected browser showed the pause after 199 to 400 ms.
+The proxy broke HTTPS and WebSockets. It left the peer-to-peer video path
+intact. The pause times measure a clean socket break.
 [Outage observations](evidence/ckb-outages.json)
 
 The original two payment channels stayed open throughout the cuts. The
@@ -107,3 +162,12 @@ forwarding fees.
 The tutor in the same rehearsal cashed out from its original channel. The
 cooperative close committed on-chain and the app displayed its explorer link.
 [Rehearsal cash-out](https://pudge.explorer.nervos.org/transaction/0x89181c4db74bc01f029b19bf97233ccbdce9ec4479946e755ff078ce9f680313)
+
+## One-browser demo measured on December 4
+
+A fresh Chromium profile ran the hosted demo from a Linux container.
+Passkey to first payment took 120 seconds. After setup, 30 seconds of
+paid time settled in 30.4 seconds of wall time, or 98.7%. The browser
+reported no waiting states in that interval. The hub also verified the
+first seven payments.
+[Cadence data](evidence/hosted/cadence.json)
