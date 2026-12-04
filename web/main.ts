@@ -1,0 +1,74 @@
+import "./style.css";
+
+const app = document.querySelector<HTMLElement>("#app")!;
+const theme = document.querySelector<HTMLButtonElement>("#theme")!;
+
+function setTheme(light: boolean) {
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+  theme.setAttribute("aria-pressed", String(light));
+  theme.textContent = light ? "Dark theme" : "Light theme";
+}
+
+setTheme(localStorage.getItem("lessonfare-theme") === "light");
+theme.onclick = () => {
+  const light = document.documentElement.dataset.theme !== "light";
+  localStorage.setItem("lessonfare-theme", light ? "light" : "dark");
+  setTheme(light);
+};
+
+function landing() {
+  app.innerHTML = `
+    <section class="hero">
+      <div>
+        <h1>Good lessons.<br><em>Pay by the minute.</em></h1>
+        <p>Meet your tutor on video. Pay as you learn, and stop paying when the lesson pauses.</p>
+        <div class="actions">
+          <a class="button" href="/teach">I teach</a>
+          <a class="button secondary" href="/join">I have a link</a>
+        </div>
+      </div>
+      <aside class="meter-preview" aria-label="Example lesson meter">
+        <p class="eyebrow"><span class="dot"></span> Example lesson</p>
+        <strong>12:45</strong>
+        <p>Time paid</p>
+        <dl><div><dt>Rate</dt><dd>0.12 CKB/min</dd></div><div><dt>Paid</dt><dd>1.53 CKB</dd></div></dl>
+      </aside>
+    </section>`;
+}
+
+function join() {
+  app.innerHTML = `
+    <section class="panel stack">
+      <h1>Open a lesson link</h1>
+      <form id="join-form" class="stack">
+        <label for="link">Link from your tutor</label>
+        <input id="link" type="url" name="link" required autocomplete="url" placeholder="https://lessonfare.geiser.cloud/t/…">
+        <p id="link-help" role="status"></p>
+        <button class="button">Open link</button>
+      </form>
+    </section>`;
+  const form = document.querySelector<HTMLFormElement>("#join-form")!;
+  form.onsubmit = event => {
+    event.preventDefault();
+    const link = new URL(String(new FormData(form).get("link")));
+    if (link.origin === location.origin && /^\/t\/[a-z0-9-]+$/.test(link.pathname)) {
+      location.assign(link.pathname);
+    } else {
+      document.querySelector("#link-help")!.textContent = "Enter the LessonFare link your tutor sent you.";
+    }
+  };
+}
+
+switch (location.pathname) {
+  case "/":
+    landing();
+    break;
+  case "/join":
+    join();
+    break;
+  case "/teach":
+    app.innerHTML = `<section class="panel stack"><h1>Teach on LessonFare</h1><p>Tutor sign-up opens when the first test lessons are ready.</p><a href="/">Back to LessonFare</a></section>`;
+    break;
+  default:
+    app.innerHTML = `<section class="panel stack"><h1>Lesson unavailable</h1><p>Check the link you received from your tutor.</p><a href="/join">Open a lesson link</a></section>`;
+}
