@@ -15,9 +15,7 @@ export const amountText = (units: number) => (units / BASE).toLocaleString("en",
 }) + " CKB";
 
 export function rateText(units: number, interval: "min" | "hour") {
-  const reference = units / BASE * .0009;
-  const dollars = reference < .0001 ? "<$0.0001" : "≈$" + reference.toPrecision(2);
-  return amountText(units) + "/" + interval + " · " + dollars + "/" + interval;
+  return amountText(units) + "/" + interval;
 }
 
 export function duration(ms: number) {
@@ -84,6 +82,7 @@ export async function ensureChannel(wallet: Wallet, progress: (text: string, ste
   await wallet.connect();
   const until = Date.now() + 185_000;
   let closed = false;
+  let connectingSince: number | undefined;
   while (Date.now() < until) {
     signal?.throwIfAborted();
     const result = await api<{ phase: string; temporaryId?: string; contribution?: string; closed: boolean }>("channel", {});
@@ -95,12 +94,24 @@ export async function ensureChannel(wallet: Wallet, progress: (text: string, ste
         return { ready, closed };
       }
     }
+    const connecting = result.phase === "connecting" || result.phase === "reconnect";
     progress(closed ? "Restoring your payment account…" : result.phase === "funding"
       ? "Confirming test funds. Allow about a minute for this step."
-      : result.phase === "connecting" ? "Connecting your payment account…"
+      : connecting ? "Connecting your payment account…"
         : "Opening your payment account on the CKB test network. Allow about a minute.",
-    ["funding", "connecting"].includes(result.phase) ? 1 : 2);
-    if (result.phase === "connecting") await wallet.connect().catch(() => undefined);
+    result.phase === "funding" || connecting ? 1 : 2);
+    if (connecting) {
+      const now = Date.now();
+      connectingSince ??= now;
+      if (result.phase === "reconnect" || now - connectingSince >= 7_000) {
+        await wallet.reconnect().catch(() => undefined);
+        connectingSince = Date.now();
+      } else {
+        await wallet.connect().catch(() => undefined);
+      }
+    } else {
+      connectingSince = undefined;
+    }
     if (result.phase === "accept" && result.temporaryId && !accepted.has(result.temporaryId)) {
       await wallet.rpc("accept_channel", {
         temporary_channel_id: result.temporaryId,

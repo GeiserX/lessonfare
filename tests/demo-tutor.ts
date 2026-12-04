@@ -1,6 +1,7 @@
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { chromium, type BrowserContext, type Page } from "playwright";
+import { chromium } from "playwright";
 
 const site = process.env.LESSONFARE_TEST_URL ?? "https://lessonfare.geiser.cloud";
 const directory = process.env.LESSONFARE_DEMO_STATE;
@@ -10,23 +11,33 @@ if (!Number.isSafeInteger(lessonLimit) || lessonLimit < 30_000 || lessonLimit > 
 }
 if (!directory) throw new Error("Set LESSONFARE_DEMO_STATE to a private local directory.");
 await mkdir(directory, { recursive: true, mode: 0o700 });
-const state = join(directory, "browser.json");
-const file = Bun.file(state);
+async function readOptional(path: string) {
+  return readFile(path, "utf8").catch(error => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+}
+
 const seedFile = join(directory, "demo-prf");
-const seed = await Bun.file(seedFile).exists() ? await Bun.file(seedFile).text()
-  : crypto.getRandomValues(new Uint8Array(32)).toHex();
-if (!await Bun.file(seedFile).exists()) await writeFile(seedFile, seed, { mode: 0o600, flag: "wx" });
-type VirtualCredential = { credentialId: string; isResidentCredential: boolean; privateKey: string; signCount: number };
-type Saved = { storage: Awaited<ReturnType<BrowserContext["storageState"]>>; credentials: VirtualCredential[] };
-const saved = await file.exists() ? await file.json() as Saved : undefined;
+let seed = await readOptional(seedFile);
+if (seed === null) {
+  seed = randomBytes(32).toString("hex");
+  await writeFile(seedFile, seed, { mode: 0o600, flag: "wx" });
+}
+const credentialFile = join(directory, "credentials.json");
+const saved = JSON.parse(await readOptional(credentialFile) ?? "[]");
 const args = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"];
 const ingress = process.env.LESSONFARE_TEST_INGRESS;
 if (ingress) {
   args.push("--host-resolver-rules=MAP " + new URL(site).hostname + " " + ingress + ", MAP fiber-hub.geiser.cloud " + ingress);
 }
-const browser = await chromium.launch({ args });
-const context = await browser.newContext({ permissions: ["camera", "microphone"], storageState: saved?.storage });
-const page = await context.newPage();
+const context = await chromium.launchPersistentContext(join(directory, "chromium"), {
+  args, permissions: ["camera", "microphone"],
+});
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.once(signal, () => void context.close());
+}
+const page = context.pages()[0] ?? await context.newPage();
 const cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
 const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
@@ -34,9 +45,22 @@ const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
   hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true,
   automaticPresenceSimulation: true,
 } });
-for (const credential of saved?.credentials ?? []) {
+for (const credential of saved) {
   await cdp.send("WebAuthn.addCredential", { authenticatorId, credential });
 }
+let saving = Promise.resolve();
+function rememberCredentials() {
+  saving = saving.then(async () => {
+    const { credentials } = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
+    await writeFile(credentialFile + ".next", JSON.stringify(credentials), { mode: 0o600 });
+    await rename(credentialFile + ".next", credentialFile);
+  });
+  return saving;
+}
+cdp.on("WebAuthn.credentialAdded", () => void rememberCredentials().catch(error => {
+  console.error("Could not save the demo tutor passkey:", error.message);
+  void context.close();
+}));
 await page.addInitScript(({ origin, seed }) => {
   if (location.origin !== origin) return;
   // CDP exports the virtual credential and omits its PRF seed. Persist the
@@ -85,13 +109,6 @@ await page.addInitScript(({ origin, seed }) => {
 }, { origin: new URL(site).origin, seed: seed.trim() });
 page.on("dialog", dialog => void dialog.accept());
 
-async function remember(page: Page) {
-  const { credentials } = await cdp.send("WebAuthn.getCredentials", { authenticatorId });
-  const storage = await page.context().storageState({ indexedDB: true });
-  await writeFile(state + ".next", JSON.stringify({ credentials, storage }), { mode: 0o600 });
-  await rename(state + ".next", state);
-}
-
 async function openTutor(create: boolean) {
   await page.goto(site + "/teach");
   if (create) {
@@ -104,28 +121,40 @@ async function openTutor(create: boolean) {
   }
 
   const link = page.locator("#share-link");
-  await link.waitFor({ timeout: 60_000 });
+  const accept = page.getByRole("button", { name: "Accept lesson" });
+  const end = page.getByRole("button", { name: "End lesson" });
+  const receipt = page.getByRole("heading", { name: "Lesson receipt" });
+  await link.or(accept).or(end).or(receipt).first().waitFor({ timeout: 60_000 });
+  if (!await link.isVisible()) return;
   const handle = new URL(await link.inputValue()).pathname.split("/").at(-1)!;
-  await remember(page);
+  await rememberCredentials();
   const available = page.getByRole("checkbox", { name: "I'm available now" });
-  if (!await available.isChecked()) {
-    await available.check();
-    await page.waitForFunction(() => document.querySelector("#progress")?.textContent?.includes("available for a lesson"),
-      undefined, { timeout: 210_000 });
+  if (await available.isChecked()) {
+    await available.uncheck();
+    await page.getByText("You’re unavailable for new lessons.").waitFor();
   }
-  await remember(page);
+  await available.check();
+  await page.getByText("You’re available for a lesson.", { exact: false }).waitFor({ timeout: 210_000 });
   console.log("Demo tutor ready", handle);
 }
 
 try {
-  await openTutor(!saved);
+  const session = await context.request.get(site + "/api/session").then(async response =>
+    response.ok() ? response.json() : null, () => null);
+  await openTutor(saved.length === 0 || (session && !session.tutor));
   while (true) {
     const accept = page.getByRole("button", { name: "Accept lesson" });
-    await accept.click({ timeout: 0 });
     const end = page.getByRole("button", { name: "End lesson" });
+    const receipt = page.getByRole("heading", { name: "Lesson receipt" });
+    await accept.or(end).or(receipt).first().waitFor({ timeout: 0 });
+    if (await receipt.isVisible()) {
+      await openTutor(false);
+      continue;
+    }
+    if (await accept.isVisible()) await accept.click();
     await end.waitFor({ timeout: 30_000 });
     const microphone = page.getByRole("button", { name: "Mute mic" });
-    await microphone.click();
+    if (await microphone.isVisible()) await microphone.click();
     const result = await page.waitForURL("**/r/*", { timeout: lessonLimit }).then(() => true, () => false);
     if (!result) {
       await end.click();
@@ -134,5 +163,5 @@ try {
     await openTutor(false);
   }
 } finally {
-  await browser.close();
+  await context.close();
 }

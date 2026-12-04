@@ -3,14 +3,23 @@ import { CreditError, redeemJudgeCode, requestChannel, requestCredit } from "./c
 import { creditEnabled, refreshPeer, routeTo } from "./hub.ts";
 import { available, current, incoming, receipt, results } from "./lessons.ts";
 import { BASE, type Tutor } from "./protocol.ts";
-import { db, findLesson, findTutor } from "./store.ts";
+import { db, findLesson, findTutor, lessonView } from "./store.ts";
 
 const SLUG = /^[a-z0-9-]{1,70}$/;
 const UUID = /^[0-9a-f-]{36}$/;
 const cookieName = "lf_session";
 const PHOTO = /^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/;
-const demoHandles = (process.env.LESSONFARE_DEMO_HANDLES ?? "").split(",").filter(value => SLUG.test(value));
+const demoHandles = (process.env.LESSONFARE_DEMO_HANDLES ?? "").split(",")
+  .map(handle => handle.trim()).filter(handle => SLUG.test(handle));
 const recentReconnects = new Map<string, number>();
+
+function freeDemoTutor() {
+  for (const handle of demoHandles) {
+    const tutor = findTutor(handle, true);
+    if (tutor?.card.available && available(tutor.pubkey) && !current(tutor.pubkey)) return tutor;
+  }
+  return null;
+}
 
 export function isSameOrigin(request: Request) {
   const target = process.env.LESSONFARE_ORIGIN ?? new URL(request.url).origin;
@@ -53,11 +62,8 @@ function handleFor(name: string) {
 export async function api(request: Request, path: string, ip: string): Promise<Response> {
   if (request.method === "GET") {
     if (path === "/api/demo") {
-      for (const handle of demoHandles) {
-        const tutor = findTutor(handle, true);
-        if (tutor?.card.available && available(tutor.pubkey) && !current(tutor.pubkey)) return json({ handle });
-      }
-      return json({ handle: null });
+      const tutor = freeDemoTutor()?.card ?? null;
+      return json({ tutor, handle: tutor?.handle ?? null });
     }
     if (path.startsWith("/api/tutor/")) {
       const handle = path.slice("/api/tutor/".length);
@@ -123,6 +129,21 @@ export async function api(request: Request, path: string, ip: string): Promise<R
   if (path === "/api/available") {
     db.query("UPDATE tutor SET available = ? WHERE pubkey = ?").run(Number(data.available === true), account.pubkey);
     return json(findTutor(account.pubkey)?.card);
+  }
+  if (path === "/api/demo") {
+    const name = field(data.name, 48);
+    if (!name) return json({ error: "Enter your display name." }, 400);
+    const existing = current(account.pubkey);
+    if (existing?.student_key === account.pubkey &&
+        demoHandles.includes(findTutor(existing.tutor_key)?.card.handle ?? "")) {
+      return json(lessonView(existing));
+    }
+    const tutor = freeDemoTutor();
+    const lesson = tutor && incoming(account, tutor.card.handle, name);
+    return lesson ? json(lesson) : json({
+      error: "All demo tutors are busy. Try again in a minute.",
+      code: "demo_busy",
+    }, 409);
   }
   if (path === "/api/join") {
     const { handle } = data;

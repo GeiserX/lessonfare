@@ -22,6 +22,7 @@ const budget = {
 const judgeCodeFile = process.env.LESSONFARE_JUDGE_CODE_FILE;
 const judgeCode = judgeCodeFile ? (await Bun.file(judgeCodeFile).text()).trim() : "";
 const hash = (value: string) => createHash("sha256").update(value).digest();
+const waitingForInit = new Map<string, number>();
 let queue = Promise.resolve();
 
 type Kind = "initial" | "recovery" | "credit" | "topup";
@@ -147,11 +148,12 @@ export async function requestChannel(account: Account, ip: string) {
       JSON.stringify(channel.state),
     ));
     if (ready) {
+      waitingForInit.delete(account.pubkey);
       db.query("DELETE FROM opening WHERE pubkey = ?").run(account.pubkey);
       return { phase: "ready", closed, balance: Number(BigInt(ready.remote_balance)) };
     }
     if (channels.some(channel => channel.state.state_name === "ShuttingDown")) {
-      return { phase: "connecting", closed };
+      return { phase: "opening", closed };
     }
 
     const funding = prepareFunding(account.funding_key);
@@ -215,11 +217,25 @@ export async function requestChannel(account: Account, ip: string) {
         }
       }
       reserveChannel(account.pubkey, ip);
-      const result = await openChannel(account.pubkey).catch(error => {
-        if (/waiting for peer to send Init message/i.test(String(error))) return null;
-        throw error;
-      });
-      if (!result) return { phase: "connecting", closed };
+      let result: Awaited<ReturnType<typeof openChannel>>;
+      try {
+        result = await openChannel(account.pubkey);
+        waitingForInit.delete(account.pubkey);
+      } catch (error) {
+        if (!/waiting for peer to send Init message/i.test(String(error))) throw error;
+        const now = Date.now();
+        for (const [key, at] of waitingForInit) {
+          if (now - at > 30_000) waitingForInit.delete(key);
+        }
+        const since = waitingForInit.get(account.pubkey);
+        if (since === undefined) waitingForInit.set(account.pubkey, now);
+        if (since === undefined || now - since < 4_000) return { phase: "connecting", closed };
+        waitingForInit.set(account.pubkey, now);
+        await hubRpc("disconnect_peer", { pubkey: account.pubkey }).catch(disconnectError => {
+          console.warn("Payment account handshake reset:", String(disconnectError));
+        });
+        return { phase: "reconnect", closed };
+      }
       db.query("INSERT INTO opening(pubkey, id, created_at, contribution) VALUES (?, ?, ?, ?)")
         .run(account.pubkey, result.temporary_channel_id, Date.now(), contribution);
       return { phase: "accept", temporaryId: result.temporary_channel_id, contribution, closed };
@@ -227,6 +243,11 @@ export async function requestChannel(account: Account, ip: string) {
 
     const sponsor = db.query("SELECT 1 FROM sponsor WHERE pubkey = ? AND kind = 'initial' AND status = 'complete'")
       .get(account.pubkey);
+    // Before the first channel, a confirmed grant still belongs to this passkey.
+    // Wait for the indexer to show it rather than sending another grant.
+    const previouslyFunded = channels.some(channel =>
+      /COOPERATIVE|WAITING_ONCHAIN/i.test(channel.state.state_flags ?? ""));
+    if (sponsor && !previouslyFunded) return { phase: "funding", closed };
     reserveChannel(account.pubkey, ip);
     const id = existing?.id ?? reserve(account, ip, closed || sponsor ? "recovery" : "initial");
     await grant(funding, (hash, tx) => {

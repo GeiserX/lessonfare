@@ -2,9 +2,7 @@
 
 LessonFare runs on CKB testnet. The current preview uses test CKB for lesson
 rates and demo credit. The planned test-dollar version uses RUSD.
-The example USD estimates use USD 0.0009 per mainnet CKB, rounded on
-December 4, 2026. Test CKB has no cash value.
-[Mainnet CKB price reference](https://www.coingecko.com/en/coins/nervos-network)
+Test CKB has no cash value.
 
 ```mermaid
 flowchart LR
@@ -85,6 +83,7 @@ channel if needed. The receipt shows when settlement is pending.
 | --- | --- |
 | Heartbeat older than two seconds | Pause new payments until both browsers report the call and their hub connections again. |
 | Reconnect with a stale route | Check the tutor's peer connection and channel at the hub, then probe the route again. Video can resume free of charge for up to 60 seconds while the payment route recovers. |
+| Connected peer misses Fiber `Init` | Reset the stalled connection at the hub and reconnect from the browser. Use the funds already at the passkey address. |
 | [Fiber #1791](https://github.com/nervosnetwork/fiber/issues/1791) | A drop during an in-flight payment can force-close a channel. Open a replacement account and show pending settlement on the receipt. |
 | [Fiber #1560](https://github.com/nervosnetwork/fiber/issues/1560) and [#1785](https://github.com/nervosnetwork/fiber/issues/1785) | Retry stalled, unsigned channel negotiations. Keep funded transactions intact while they confirm. |
 | Demo grant limit reached | Show the testnet address and faucet link. The browser can retry after funding. |
@@ -103,8 +102,9 @@ A separate check covers a stalled channel recovery after five minutes.
 - `bun run check` checks types and runs the heartbeat tests.
 - `bun tests/live.ts` opens two Chrome contexts on the hosted site. Both
   contexts use virtual passkeys and synthetic camera and microphone input.
-- `bun run test:outages` runs two browser nodes through the testnet hub. It needs
-  SSH access to the hub host. It requests testnet CKB for the two test wallets.
+- `bun run test:outages` runs two browser nodes through the testnet hub.
+  Set `LESSONFARE_HUB_SSH` to the test hub's SSH destination. The check
+  requests testnet CKB for the two test wallets.
 
 To repeat the outage rehearsal against the real app, run
 `LESSONFARE_DROPS=20 bun tests/live.ts` on a test machine. Each browser has its
@@ -122,31 +122,14 @@ network and checks that WebRTC receives zero video bytes while detached.
 It waits for a fresh payment after reconnecting. Results go in
 `test-results/demo/network-cuts.json`.
 
-## Deploy a release
-
-1. Build the committed revision on test host or the test host. Compress the files
-   in `dist/assets` with `gzip -n -k`.
-2. Copy `dist/index.html`, `dist/assets` and `dist/server.js` to a new release
-   directory for the revision on the deployment host.
-3. Point the `lessonfare` stack at the new directory. Commit and push the
-   [stack](https://example.com/lessonfare-deployment)
-   to let the webhook recreate the app.
-4. Check that the public site serves the new revision with both cross-origin
-   isolation headers. Verify that the hub RPC stays on loopback.
-
-The app shares the hub's network namespace. If GitOps recreates the Fiber hub,
-recreate the LessonFare container so it joins the hub's current namespace.
-The stack mounts the database and treasury key from outside the release
-directory. The treasury key also has a backup in Vaultwarden.
-
 ## CKB payments measured on December 4
 
-Two test host browser nodes sent 500 sequential testnet keysend payments through
+Two browser nodes sent 500 sequential testnet keysend payments through
 the live hub. The payer reported success on all 500 and the tutor's available
 balance increased after each payment. Each payment sent 0.01 CKB and paid a
 2% forwarding fee of 0.0002 CKB. The median took 290 ms and the 95th percentile
-took 315 ms, measured from payment request to browser confirmation. The
-test host reached the hub over the LAN.
+took 315 ms, measured from payment request to browser confirmation. The test
+reached the hub over a local network.
 [Payment hashes and timings](evidence/ckb-baseline.json)
 
 A separate cash-out from the hosted tutor page closed cooperatively and
@@ -185,7 +168,7 @@ first seven payments.
 
 On release `734b5f7`, a LAN repeat recorded five more paid ticks in
 24.8 seconds after the first two confirmations. The browser showed no
-waiting states in that run. A test-host-to-test-host run took longer while
+waiting states in that run. A separate run over the internet took longer while
 the tutor host was under heavy load. The five-second target depends on
 both browsers processing payments on time.
 [Current-release cadence data](evidence/hosted/cadence-current-release.json)
@@ -198,7 +181,7 @@ lesson in the same browser. The next passkey-to-payment interval was
 
 ## Network detachment rehearsal on December 4
 
-The test host detached the student container from its Docker network 20
+The test detached the student container from its Docker network 20
 times. The test included seven 5-second cuts, seven 15-second cuts and
 six 30-second cuts. The student received zero video bytes after each
 pause and before each restore.

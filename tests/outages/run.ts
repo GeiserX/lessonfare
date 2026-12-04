@@ -9,7 +9,10 @@ import type { BrowserWallet } from "../../web/fiber.ts";
 import { fundTestWallet } from "../faucet.ts";
 
 const ssh = promisify(execFile);
-const serverHost = process.env.LESSONFARE_HUB_SSH ?? "operator@fiber-host.example";
+const serverHost = process.env.LESSONFARE_HUB_SSH ?? "";
+if (!/^(?:[\w.-]+@)?[\w][\w.-]*$/.test(serverHost)) {
+  throw new Error("Set LESSONFARE_HUB_SSH to the SSH destination of your test hub.");
+}
 const hubHost = "fiber-hub.geiser.cloud";
 const hubPeer = "QmUJ2vBhXKcwUKX2utNZBi9HYVPgFrhr8vxLNqp7UjuBtS";
 const hubKey = "02af25104b8074615556d81f48be55f3f19a9073f69477c492c378cd012744cfa5";

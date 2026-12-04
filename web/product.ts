@@ -302,7 +302,7 @@ function tutorHome(tutor: Tutor) {
   const url = location.origin + "/t/" + tutor.handle;
   app.innerHTML = `
     <section class="panel stack">
-      <h1>${html(tutor.name)}’s lessons</h1>
+      <h1>${html(tutor.name)}</h1>
       <p>${html(rateText(tutor.rate, "min"))} · ${amountText(tutor.rate * 60)}/hour</p>
       <label>Your lesson link<input id="share-link" value="${html(url)}" readonly></label>
       <div class="actions">
@@ -469,7 +469,13 @@ async function earnings(tutor: Tutor) {
 
 export async function tutorCard(handle: string) {
   try {
-    const tutor = await api<Tutor>("tutor/" + handle);
+    bookingCard(await api<Tutor>("tutor/" + handle), handle);
+  } catch {
+    app.innerHTML = '<section class="panel stack"><h1>Tutor unavailable</h1><p>Check the link your tutor sent you.</p><a href="/join">Open a lesson link</a></section>';
+  }
+}
+
+function bookingCard(tutor: Tutor, handle?: string) {
     app.innerHTML = `
       <section class="panel stack">
         <p class="eyebrow"><span class="dot"></span> ${tutor.available ? "Available now" : "Away right now"}</p>
@@ -477,7 +483,7 @@ export async function tutorCard(handle: string) {
         <h1>${html(tutor.name)}</h1>
         ${tutor.bio ? "<p>" + html(tutor.bio) + "</p>" : ""}
         <p>${html(tutor.languages)} · ${html(rateText(tutor.rate, "min"))} · ${amountText(tutor.rate * 60)}/hour</p>
-        <p class="small">USD estimate uses the mainnet CKB price as a reference. Test CKB has no cash value.</p>
+        <p class="small">Test CKB has no cash value.</p>
         ${tutor.freeMinutes ? "<p>" + freeMinutes(tutor.freeMinutes) + " for new students.</p>" : ""}
         <form id="booking" class="stack">
           <label>Your display name<input name="name" required maxlength="48" autocomplete="nickname"></label>
@@ -515,7 +521,7 @@ export async function tutorCard(handle: string) {
     form.onsubmit = async event => {
       event.preventDefault();
       if (!tutor.available) {
-        await tutorCard(handle);
+        if (handle) await tutorCard(handle);
         return;
       }
       const name = String(new FormData(form).get("name")).trim();
@@ -548,7 +554,8 @@ export async function tutorCard(handle: string) {
               output("Adding demo credit…");
               await addCredit();
             }
-            await api<Lesson>("join", { handle, name });
+            button.textContent = "Request lesson";
+            await api<Lesson>(handle ? "join" : "demo", { handle, name });
           } catch (error) {
             output(message(error));
             button.disabled = false;
@@ -561,21 +568,18 @@ export async function tutorCard(handle: string) {
         showFundingHelp(error);
       }
     };
-  } catch {
-    app.innerHTML = '<section class="panel stack"><h1>Tutor unavailable</h1><p>Check the link your tutor sent you.</p><a href="/join">Open a lesson link</a></section>';
-  }
 }
 
 export async function demo() {
-  const { handle } = await api<{ handle: string | null }>("demo").catch(() => ({ handle: null }));
-  if (handle) {
-    await tutorCard(handle);
+  const { tutor } = await api<{ tutor: Tutor | null }>("demo").catch(() => ({ tutor: null }));
+  if (tutor) {
+    bookingCard(tutor);
     return;
   }
   app.innerHTML = `
     <section class="panel stack">
       <h1>Try a demo lesson</h1>
-      <p>The demo tutor is busy or offline. Check again in a moment.</p>
+      <p>All demo tutors are busy. Try again in a minute.</p>
       <button class="button" id="retry-demo">Check again</button>
       <a href="/teach">Teach your own lesson</a>
     </section>`;
