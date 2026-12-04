@@ -203,10 +203,18 @@ The student UI paused in 88 to 530 ms. Video and the meter resumed in
 remained ready. The receipt has 23 hub-confirmed payments and zero
 pending payments.
 [Cut data](evidence/hosted/rehearsal-20-cuts.json)
-[Paused call](evidence/hosted/connection-lost.png)
 [Shared receipt](https://lessonfare.geiser.cloud/r/57432229-7400-4bc4-bab1-bc3151ab8b16)
 
 A separate 15-second tutor cut paused the student's display in 1.97
 seconds. The call resumed and both browsers opened the same receipt
 with three hub-confirmed payments.
 [Tutor-cut receipt](https://lessonfare.geiser.cloud/r/51d93a93-70bf-4544-824b-c408d1a0d324)
+
+In the recorded lesson, the student lost its network connection for 15
+seconds. The tutor's meter paused after 2.53 seconds. The first new
+payment settled 7.80 seconds after the connection returned. The receipt
+shows 11 payments confirmed by both browsers and the hub, with none pending.
+The tutor's cooperative cash-out then committed on CKB testnet.
+[Paused call](evidence/hosted/connection-lost.png) ·
+[Recorded lesson receipt](https://lessonfare.geiser.cloud/r/17395a53-b1d7-459d-aa37-cec8e3d4d2ab) ·
+[Committed cash-out](https://explorer.ckbccc.com/testnet/tx/0x70491fae868aca3a9b485a25de5fff0084bac1c6f7683eb96fe5bd0a849f9c69)
