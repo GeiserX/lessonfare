@@ -39,6 +39,10 @@ A lost connection stops new payments. A dropped channel can leave a payment
 pending on chain. LessonFare tries to reconnect, then opens a replacement
 channel if needed. The receipt shows when settlement is pending.
 
+Fiber 0.10.1 checks for a missing peer acknowledgement after 30 seconds.
+A separate check covers a stalled channel recovery after five minutes.
+[Channel watchdog source](https://github.com/nervosnetwork/fiber/blob/v0.10.1/crates/fiber-lib/src/fiber/channel.rs)
+
 ## Run the checks
 
 - `bun run check` checks types and runs the heartbeat tests.
