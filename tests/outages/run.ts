@@ -1,6 +1,4 @@
-import { createServer } from "node:http";
-import { type Socket } from "node:net";
-import { connect as connectTls } from "node:tls";
+import type { ServerWebSocket } from "bun";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { performance } from "node:perf_hooks";
@@ -46,53 +44,62 @@ async function fnn<T>(...args: string[]) {
 }
 
 function fiberRelay() {
-  const sockets = new Set<Socket>();
+  type Bridge = { upstream?: WebSocket; waiting: Uint8Array<ArrayBuffer>[] };
+  type Downstream = ServerWebSocket<Bridge>;
+  const sockets = new Set<Downstream>();
   let available = true;
-  let connected = false;
-  const server = createServer();
-  server.on("upgrade", (request, socket: Socket, head) => {
-    if (!available) {
-      socket.destroy();
-      return;
-    }
-    const peer = connectTls({ host: hubHost, port: 443, servername: hubHost });
-    sockets.add(socket);
-    sockets.add(peer);
-    const close = () => {
-      connected = false;
-      sockets.delete(socket);
-      sockets.delete(peer);
-      socket.destroy();
-      peer.destroy();
-    };
-    socket.on("error", close).on("close", close);
-    peer.on("error", close).on("close", close);
-    peer.on("secureConnect", () => {
-      const headers = {
-        ...request.headers,
-        host: hubHost,
-      };
-      peer.write("GET / HTTP/1.1\r\n" + Object.entries(headers)
-        .map(([name, value]) => name + ": " + value).join("\r\n") + "\r\n\r\n");
-      if (head.length) peer.write(head);
-      socket.pipe(peer).pipe(socket);
-      connected = true;
-    });
+  let live: Downstream | undefined;
+  const server = Bun.serve<Bridge>({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) {
+      if (available && server.upgrade(request, { data: { waiting: [] } })) return;
+      return new Response(null, { status: 503 });
+    },
+    websocket: {
+      idleTimeout: 120,
+      open(socket) {
+        sockets.add(socket);
+        const upstream = socket.data.upstream = new WebSocket("wss://" + hubHost + "/");
+        upstream.binaryType = "arraybuffer";
+        upstream.onopen = () => {
+          live = socket;
+          for (const frame of socket.data.waiting.splice(0)) upstream.send(frame);
+        };
+        upstream.onmessage = event => socket.send(event.data);
+        upstream.onclose = () => socket.close();
+        upstream.onerror = () => socket.close();
+      },
+      message(socket, frame) {
+        const upstream = socket.data.upstream;
+        if (upstream?.readyState === WebSocket.OPEN) {
+          upstream.send(frame);
+        } else if (socket.data.waiting.length < 25) {
+          socket.data.waiting.push(Uint8Array.from(Buffer.from(frame)));
+        } else {
+          socket.close();
+        }
+      },
+      close(socket) {
+        sockets.delete(socket);
+        if (live === socket) live = undefined;
+        socket.data.upstream?.close();
+      },
+    },
   });
-  server.listen(0, "127.0.0.1");
   return {
-    server,
+    port: server.port,
     cut() {
       available = false;
-      connected = false;
-      for (const socket of sockets) socket.destroy();
+      live = undefined;
+      for (const socket of sockets) {
+        socket.data.upstream?.close();
+        socket.close();
+      }
     },
     restore() { available = true; },
-    connected: () => connected,
-    stop() {
-      for (const socket of sockets) socket.destroy();
-      server.close();
-    },
+    connected: () => Boolean(live),
+    stop() { server.stop(true); },
   };
 }
 
@@ -133,11 +140,6 @@ async function rpc<T>(page: Page, method: string, params?: Record<string, unknow
 }
 
 async function open(relay: ReturnType<typeof fiberRelay>) {
-  if (!relay.server.listening) {
-    await new Promise<void>(resolve => relay.server.once("listening", resolve));
-  }
-  const address = relay.server.address();
-  if (!address || typeof address === "string") throw new Error("Relay unavailable");
   const context = await browser.newContext();
   const page = await context.newPage();
   page.on("pageerror", error => console.error("Browser", error.message));
@@ -154,7 +156,7 @@ async function open(relay: ReturnType<typeof fiberRelay>) {
       hasPrf: true, automaticPresenceSimulation: true,
     },
   });
-  const multiaddr = "/ip4/127.0.0.1/tcp/" + address.port + "/ws/p2p/" + hubPeer;
+  const multiaddr = "/ip4/127.0.0.1/tcp/" + relay.port + "/ws/p2p/" + hubPeer;
   await page.goto("http://localhost:" + web.port + "/?hub=" + encodeURIComponent(multiaddr));
   await page.getByRole("button").click();
   await page.waitForFunction(() => Boolean(window.wallet), { timeout: 5000 });
@@ -258,6 +260,10 @@ async function startStudy() {
   const student = await open(studentRelay);
   await Bun.sleep(1000);
   const tutor = await open(tutorRelay);
+  await waitFor(async () => {
+    const { peers } = await fnn<{ peers: { pubkey: string }[] }>("peer", "list_peers");
+    return [student.pubkey, tutor.pubkey].every(key => peers.some(peer => peer.pubkey === key));
+  }, 15_000);
   const funding = [await fund(student.address), await fund(tutor.address)];
   console.log("funding", JSON.stringify(funding));
   const studentChannel = await ready(student, "1000");

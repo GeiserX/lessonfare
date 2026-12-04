@@ -5,12 +5,14 @@ const RPC = "http://127.0.0.1:8227";
 const SHA = /^0x[a-f0-9]{64}$/;
 export const PUBKEY = /^(02|03)[a-f0-9]{64}$/;
 export const HASH = SHA;
-const BROWSER_RESERVE = 100n * 100_000_000n;
-const GRANT = 120n * 100_000_000n;
+// The wallet needs a live 61 CKB change cell after its 100 CKB contribution.
+const MIN_WALLET_CAPACITY = 162n * 100_000_000n;
+const GRANT = 170n * 100_000_000n;
 const HUB_FUNDING = "0xba43b7400";
 
 export type Channel = {
   channel_id: string;
+  created_at: string;
   local_balance: string;
   remote_balance: string;
   state: { state_name: string; state_flags?: string };
@@ -77,7 +79,7 @@ export async function needsGrant(funding: Funding) {
     filter: { outputDataLenRange: [0, 1] },
   })) {
     balance += input.cellOutput.capacity;
-    if (balance >= BROWSER_RESERVE + 1_000_000n) return false;
+    if (balance >= MIN_WALLET_CAPACITY) return false;
   }
   return true;
 }

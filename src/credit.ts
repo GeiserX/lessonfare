@@ -66,14 +66,20 @@ export async function requestChannel(account: Account, ip: string) {
     const closed = channels.some(channel => /UNCOOPERATIVE|WAITING_ONCHAIN/i.test(
       JSON.stringify(channel.state),
     ));
-    if (ready) return { phase: "ready", closed, balance: Number(BigInt(ready.remote_balance)) };
+    if (ready) {
+      db.query("DELETE FROM opening WHERE pubkey = ?").run(account.pubkey);
+      return { phase: "ready", closed, balance: Number(BigInt(ready.remote_balance)) };
+    }
 
     const funding = prepareFunding(account.funding_key);
     if (!creditEnabled()) throw new CreditError("New payment accounts are unavailable right now.");
     const pending = db.query<{ id: string; created_at: number }, [string]>(
       "SELECT id, created_at FROM opening WHERE pubkey = ?",
     ).get(account.pubkey);
-    if (pending && Date.now() - pending.created_at < 180_000) {
+    const failed = pending && channels.some(channel =>
+      Number(channel.created_at) >= pending.created_at - 3_000 &&
+      /FUNDING_ABORTED/i.test(channel.state.state_flags ?? ""));
+    if (pending && !failed && Date.now() - pending.created_at < 180_000) {
       return { phase: "accept", temporaryId: pending.id, closed };
     }
 
@@ -104,13 +110,19 @@ export async function requestChannel(account: Account, ip: string) {
     }
 
     if (!await needsGrant(funding)) {
-      const result = await openChannel(account.pubkey, Boolean(findTutor(account.pubkey)));
+      const result = await openChannel(account.pubkey, Boolean(findTutor(account.pubkey))).catch(error => {
+        if (/waiting for peer to send Init message/i.test(String(error))) return null;
+        throw error;
+      });
+      if (!result) return { phase: "connecting", closed };
       db.query("INSERT INTO opening(pubkey, id, created_at) VALUES (?, ?, ?)")
         .run(account.pubkey, result.temporary_channel_id, Date.now());
       return { phase: "accept", temporaryId: result.temporary_channel_id, closed };
     }
 
-    const id = existing?.id ?? reserve(account, ip, closed ? "recovery" : "initial");
+    const sponsor = db.query("SELECT 1 FROM sponsor WHERE pubkey = ? AND kind = 'initial' AND status = 'complete'")
+      .get(account.pubkey);
+    const id = existing?.id ?? reserve(account, ip, closed || sponsor ? "recovery" : "initial");
     await grant(funding, (hash, tx) => {
       db.query("UPDATE sponsor SET tx_hash = ?, signed_tx = ?, status = 'broadcast' WHERE id = ?")
         .run(hash, tx, id);

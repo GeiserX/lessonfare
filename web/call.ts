@@ -19,6 +19,8 @@ export class Call {
   private startRequested = false;
   private recoveryRequested = false;
   private ready = false;
+  private walletBeat = Number.NEGATIVE_INFINITY;
+  private checkingTransport = false;
   private nextWalletCheck = 0;
   private nextAction = 0;
   private working = false;
@@ -180,7 +182,7 @@ export class Call {
   }
 
   private payable() {
-    return this.rtc() && this.ready && this.socket.connected &&
+    return this.rtc() && this.walletFresh() && this.socket.connected &&
       performance.now() - this.lease < STALE_AFTER_MS && !this.snapshot.lesson.paused;
   }
 
@@ -189,10 +191,26 @@ export class Call {
       this.data?.readyState === "open" && performance.now() - this.heartbeat < STALE_AFTER_MS;
   }
 
+  private walletFresh() {
+    return this.ready && performance.now() - this.walletBeat < STALE_AFTER_MS;
+  }
+
+  private async checkTransport() {
+    this.checkingTransport = true;
+    try {
+      this.walletBeat = await this.wallet.hubConnected() ? performance.now() : Number.NEGATIVE_INFINITY;
+    } catch {
+      this.walletBeat = Number.NEGATIVE_INFINITY;
+    } finally {
+      this.checkingTransport = false;
+    }
+  }
+
   private beat() {
     if (this.lifetime.signal.aborted) return;
     if (this.data?.readyState === "open") this.data.send("pulse");
-    this.send({ type: "beat", rtc: this.rtc(), wallet: this.ready });
+    this.send({ type: "beat", rtc: this.rtc(), wallet: this.walletFresh() });
+    if (!this.checkingTransport) void this.checkTransport();
     this.updateMeter();
     if (!this.socket.connected || !navigator.onLine) return;
     if (!this.connecting && this.role === "student" && (!this.began || this.connection.connectionState === "failed")) {
@@ -218,7 +236,7 @@ export class Call {
   private async checkWallet() {
     this.nextWalletCheck = performance.now() + 2_500;
     try {
-      await this.wallet.connect().catch(() => undefined);
+      if (!this.walletFresh()) await this.wallet.connect().catch(() => undefined);
       const active = await channel(this.wallet);
       this.ready = Boolean(active);
       if (active) {

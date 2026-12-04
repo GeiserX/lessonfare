@@ -68,6 +68,7 @@ export async function ensureChannel(wallet: Wallet, progress: (text: string) => 
     progress(closed ? "Restoring your payment account…" : result.phase === "funding"
       ? "Setting up your test money. This can take a minute."
       : "Waiting for your payment account to open…");
+    if (result.phase === "connecting") await wallet.connect().catch(() => undefined);
     if (result.phase === "accept" && result.temporaryId && !accepted.has(result.temporaryId)) {
       await wallet.rpc("accept_channel", {
         temporary_channel_id: result.temporaryId,

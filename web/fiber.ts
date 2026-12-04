@@ -50,6 +50,10 @@ export async function openWallet(profile = "lessonfare", hub = HUB) {
   return {
     rpc,
     connect,
+    async hubConnected() {
+      const { peers } = await rpc<{ peers: { pubkey: string }[] }>("list_peers");
+      return peers.some(peer => peer.pubkey === HUB_KEY);
+    },
     pubkey: info.pubkey,
     address: scriptToAddress(info.default_funding_lock_script, "testnet"),
     lockScript: info.default_funding_lock_script,
