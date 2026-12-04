@@ -1,5 +1,5 @@
 import { accountFor, authenticate, challenge } from "./auth.ts";
-import { CreditError, requestChannel, requestCredit } from "./credit.ts";
+import { CreditError, redeemJudgeCode, requestChannel, requestCredit } from "./credit.ts";
 import { creditEnabled, routeTo } from "./hub.ts";
 import { available, incoming, receipt, results } from "./lessons.ts";
 import { BASE, type Tutor } from "./protocol.ts";
@@ -125,6 +125,10 @@ export async function api(request: Request, path: string, ip: string): Promise<R
     return lesson ? json(lesson) : json({ error: "Your tutor is unavailable. Try again in a moment." }, 409);
   }
   try {
+    if (path === "/api/judge-code") {
+      redeemJudgeCode(account, data.code);
+      return json({ accepted: true });
+    }
     if (path === "/api/lesson-route") {
       const lesson = typeof data.id === "string" ? findLesson(data.id) : null;
       if (!lesson || lesson.student_key !== account.pubkey || lesson.stage !== "active") {
@@ -136,7 +140,7 @@ export async function api(request: Request, path: string, ip: string): Promise<R
     if (path === "/api/channel") return json(await requestChannel(account, ip));
     if (path === "/api/credit") return json(await requestCredit(account, ip, data.topUp === true));
   } catch (error) {
-    if (error instanceof CreditError) return json({ error: error.message }, 409);
+    if (error instanceof CreditError) return json({ error: error.message, code: error.code }, 409);
     console.error("Funding request failed:", error instanceof Error ? error.message : "");
     return json({ error: "The payment service is taking longer than expected. Try again shortly." }, 503);
   }

@@ -85,7 +85,7 @@ export function creditEnabled() {
   return treasury !== null;
 }
 
-export async function needsGrant(funding: Funding) {
+export async function walletContribution(funding: Funding) {
   let balance = 0n;
   for await (const input of chain.findCellsOnChain({
     script: funding.lock,
@@ -94,9 +94,9 @@ export async function needsGrant(funding: Funding) {
     filter: { outputDataLenRange: [0, 1] },
   })) {
     balance += input.cellOutput.capacity;
-    if (balance >= MIN_WALLET_CAPACITY) return false;
+    if (balance >= MIN_WALLET_CAPACITY + BigInt(DEMO_AMOUNT)) return "0x28fa6ae00";
   }
-  return true;
+  return balance >= MIN_WALLET_CAPACITY ? "0x2540be400" : null;
 }
 
 export async function grant(funding: Funding, saveBeforeBroadcast: (hash: string, tx: string) => void) {

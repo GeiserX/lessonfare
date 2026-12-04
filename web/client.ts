@@ -24,6 +24,10 @@ export function html(value: string | number) {
   return String(value).replace(/[&<>"']/g, character => entities[character]);
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly code?: string) { super(message); }
+}
+
 export async function api<T>(path: string, data?: object): Promise<T> {
   const response = await fetch("/api/" + path, data ? {
     method: "POST",
@@ -32,14 +36,20 @@ export async function api<T>(path: string, data?: object): Promise<T> {
     signal: AbortSignal.timeout(18_000),
   } : { signal: AbortSignal.timeout(18_000) });
   const json = await response.json();
-  if (!response.ok) throw new Error(json.error ?? "Try again in a moment.");
+  if (!response.ok) throw new ApiError(json.error ?? "Try again in a moment.", json.code);
   return json;
 }
+
+let walletStart: Promise<Wallet> | undefined;
 
 export async function unlock(progress: (text: string) => void) {
   progress("Opening your payment account…");
   const { openWallet } = await import("./fiber.ts");
-  const wallet = await openWallet();
+  walletStart ??= openWallet().catch(error => {
+    walletStart = undefined;
+    throw error;
+  });
+  const wallet = await walletStart;
   progress("Verifying your passkey…");
   const { nonce } = await api<{ nonce: string }>("challenge", {});
   const session = await api<Session>("session", wallet.prove(nonce));
@@ -69,7 +79,7 @@ export async function ensureChannel(wallet: Wallet, progress: (text: string) => 
   let closed = false;
   while (Date.now() < until) {
     signal?.throwIfAborted();
-    const result = await api<{ phase: string; temporaryId?: string; closed: boolean }>("channel", {});
+    const result = await api<{ phase: string; temporaryId?: string; contribution?: string; closed: boolean }>("channel", {});
     closed ||= result.closed;
     if (result.phase === "ready") {
       const ready = await channel(wallet);
@@ -82,7 +92,7 @@ export async function ensureChannel(wallet: Wallet, progress: (text: string) => 
     if (result.phase === "accept" && result.temporaryId && !accepted.has(result.temporaryId)) {
       await wallet.rpc("accept_channel", {
         temporary_channel_id: result.temporaryId,
-        funding_amount: "0x2540be400",
+        funding_amount: result.contribution ?? "0x2540be400",
       }).then(() => accepted.add(result.temporaryId!), () => undefined);
     }
     await pause(2_500);

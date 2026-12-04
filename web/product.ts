@@ -1,6 +1,6 @@
 import { BASE, TICK_SECONDS, type Invoice, type Lesson, type Role, type Tutor } from "../src/protocol.ts";
 import {
-  addCredit, amountText, api, channel, duration, ensureChannel, html, pause, Signal, unlock, waitForHub, type Wallet,
+  addCredit, amountText, api, ApiError, channel, duration, ensureChannel, html, pause, Signal, unlock, waitForHub, type Wallet,
 } from "./client.ts";
 import { Call } from "./call.ts";
 
@@ -19,6 +19,36 @@ let lastLesson: Lesson | null = null;
 function output(text: string) {
   const node = app.querySelector<HTMLElement>("#progress");
   if (node && node.textContent !== text) node.textContent = text;
+}
+
+const fundingHelp = `
+  <section id="funding-help" class="stack" hidden>
+    <p>Send at least 172 test CKB to your account, then check again once the transfer confirms.</p>
+    <label>Your testnet address<input id="funding-address" readonly></label>
+    <div class="actions">
+      <a class="button secondary" href="https://faucet.nervos.org/" target="_blank" rel="noopener noreferrer">Open the testnet faucet</a>
+      <button type="button" class="button secondary" id="recheck-funding">Check again</button>
+    </div>
+  </section>
+  <details id="judge-access">
+    <summary>Have a judge code?</summary>
+    <label>Judge code<input id="judge-code" type="password" autocomplete="off" maxlength="128"></label>
+  </details>`;
+
+async function useJudgeCode() {
+  const input = app.querySelector<HTMLInputElement>("#judge-code");
+  if (!input?.value.trim()) return;
+  await api("judge-code", { code: input.value });
+  input.value = "";
+  app.querySelector("#judge-access")?.setAttribute("hidden", "");
+}
+
+function showFundingHelp(error: unknown) {
+  if (!(error instanceof ApiError) || error.code !== "funding_required") return;
+  const help = app.querySelector<HTMLElement>("#funding-help");
+  if (!help) return;
+  help.querySelector<HTMLInputElement>("#funding-address")!.value = wallet.address;
+  help.hidden = false;
 }
 
 function message(error: unknown) {
@@ -223,6 +253,7 @@ function tutorHome(tutor: Tutor) {
       </div>
       <label class="switch"><input id="available" type="checkbox"> I'm available now</label>
       <p id="progress" role="status">Set yourself as available when you’re ready to teach.</p>
+      ${fundingHelp}
       <button class="quiet" id="earnings">View earnings and cash out</button>
     </section>`;
   app.querySelector("#copy")?.addEventListener("click", async () => {
@@ -236,20 +267,28 @@ function tutorHome(tutor: Tutor) {
   });
   const available = app.querySelector<HTMLInputElement>("#available")!;
   available.checked = tutor.available;
-  available.onchange = async () => {
-    const desired = available.checked;
+  async function changeAvailability(desired: boolean) {
+    if (available.disabled) return;
     available.disabled = true;
     try {
-      if (desired) await ensureChannel(wallet, output);
+      if (desired) {
+        await useJudgeCode();
+        await ensureChannel(wallet, output);
+        app.querySelector("#funding-help")?.setAttribute("hidden", "");
+      }
       await api("available", { available: desired });
+      available.checked = desired;
       output(desired ? "You’re available for a lesson. Keep this tab open." : "You’re unavailable for new lessons.");
     } catch (error) {
       available.checked = !desired;
       output(message(error));
+      showFundingHelp(error);
     } finally {
       available.disabled = false;
     }
-  };
+  }
+  available.onchange = () => void changeAvailability(available.checked);
+  app.querySelector("#recheck-funding")?.addEventListener("click", () => void changeAvailability(true));
   app.querySelector("#earnings")?.addEventListener("click", () => void earnings(tutor));
 }
 
@@ -345,6 +384,7 @@ export async function tutorCard(handle: string) {
           <button class="quiet" id="speaker" type="button">Play speaker test</button>
         </div>
         <p id="progress" role="status"></p>
+        ${fundingHelp}
       </section>`;
     app.querySelector("#speaker")?.addEventListener("click", async () => {
       const audio = new AudioContext();
@@ -365,6 +405,9 @@ export async function tutorCard(handle: string) {
     });
     const form = app.querySelector<HTMLFormElement>("#booking")!;
     const button = form.querySelector<HTMLButtonElement>("button")!;
+    app.querySelector("#recheck-funding")?.addEventListener("click", () => {
+      if (!button.disabled) form.requestSubmit();
+    });
     form.onsubmit = async event => {
       event.preventDefault();
       if (!tutor.available) {
@@ -375,21 +418,28 @@ export async function tutorCard(handle: string) {
       button.disabled = true;
       try {
         await signIn();
+        await useJudgeCode();
         const device = app.querySelector<HTMLDivElement>("#device");
         if (!device) return;
         output("Check your camera and microphone while your account opens.");
         const stream = await getMedia();
         device.hidden = false;
         device.querySelector("video")!.srcObject = stream;
-        await ensureChannel(wallet, output);
-        button.textContent = "Get 10 test CKB and request lesson";
-        output("You can use demo credit for this lesson.");
+        const { ready } = await ensureChannel(wallet, output);
+        app.querySelector("#funding-help")?.setAttribute("hidden", "");
+        const hasCredit = BigInt(ready.local_balance) >= BigInt(2 * BASE);
+        button.textContent = hasCredit ? "Request lesson" : "Get 10 test CKB and request lesson";
+        output(hasCredit ? "Your payment account is ready." : "You can use demo credit for this lesson.");
         form.onsubmit = async join => {
           join.preventDefault();
           button.disabled = true;
           try {
-            output("Adding demo credit…");
-            await addCredit();
+            await useJudgeCode();
+            const ready = await channel(wallet);
+            if (!ready || BigInt(ready.local_balance) < BigInt(2 * BASE)) {
+              output("Adding demo credit…");
+              await addCredit();
+            }
             await api<Lesson>("join", { handle, name });
           } catch (error) {
             output(message(error));
@@ -400,7 +450,7 @@ export async function tutorCard(handle: string) {
       } catch (error) {
         output(message(error));
         button.disabled = false;
-        stopMedia();
+        showFundingHelp(error);
       }
     };
   } catch {

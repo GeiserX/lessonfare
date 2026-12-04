@@ -1,7 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import {
-  channelsFor, creditEnabled, grant, grantStatus, hubRpc, needsGrant, openChannel,
-  prepareFunding, rebroadcast, sendCredit, type Channel,
+  channelsFor, creditEnabled, grant, grantStatus, hubRpc, openChannel,
+  prepareFunding, rebroadcast, sendCredit, walletContribution, type Channel,
 } from "./hub.ts";
 import { type Account, db, findTutor } from "./store.ts";
 
@@ -9,11 +9,16 @@ const budget = {
   initialGrantsPerAccount: 1,
   recoveryGrantsPerAccount: 1,
   topUpsPerAccountPerDay: 3,
-  grantsPerIpPerDay: 6,
-  creditsPerIpPerDay: 12,
-  grantsPerDay: 20,
-  creditsPerDay: 40,
+  grantsPerIpPerDay: 20,
+  creditsPerIpPerDay: 40,
+  grantsPerDay: 100,
+  creditsPerDay: 200,
+  judgeGrantsPerDay: 60,
+  judgeCreditsPerDay: 120,
 };
+const judgeCodeFile = process.env.LESSONFARE_JUDGE_CODE_FILE;
+const judgeCode = judgeCodeFile ? (await Bun.file(judgeCodeFile).text()).trim() : "";
+const hash = (value: string) => createHash("sha256").update(value).digest();
 let queue = Promise.resolve();
 
 type Kind = "initial" | "recovery" | "credit" | "topup";
@@ -23,19 +28,41 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS opening (
     pubkey TEXT PRIMARY KEY REFERENCES account(pubkey),
     id TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    contribution TEXT NOT NULL DEFAULT '0x2540be400'
+  );
+  CREATE TABLE IF NOT EXISTS judge_account (
+    pubkey TEXT PRIMARY KEY REFERENCES account(pubkey)
   );
 `);
+const sponsorColumns = db.query<{ name: string }, []>("PRAGMA table_info(sponsor)").all();
+if (!sponsorColumns.some(column => column.name === "pool")) {
+  db.exec("ALTER TABLE sponsor ADD COLUMN pool TEXT NOT NULL DEFAULT 'public'");
+}
+const openingColumns = db.query<{ name: string }, []>("PRAGMA table_info(opening)").all();
+if (!openingColumns.some(column => column.name === "contribution")) {
+  db.exec("ALTER TABLE opening ADD COLUMN contribution TEXT NOT NULL DEFAULT '0x2540be400'");
+}
+
+export function redeemJudgeCode(account: Account, code: unknown) {
+  if (typeof code !== "string" || code.length > 128 || !judgeCode ||
+      !timingSafeEqual(hash(code.trim()), hash(judgeCode))) {
+    throw new CreditError("Check your judge code and try again.");
+  }
+  db.query("INSERT OR IGNORE INTO judge_account(pubkey) VALUES (?)").run(account.pubkey);
+}
 
 function reserve(account: Account, ip: string, kind: Kind) {
   const now = Date.now();
   const day = now - now % 86_400_000;
   const ipHash = createHash("sha256").update(String(day) + ":" + ip).digest("hex");
+  const judge = Boolean(db.query("SELECT 1 FROM judge_account WHERE pubkey = ?").get(account.pubkey));
+  const pool = judge ? "judge" : "public";
   const coins = kind === "initial" || kind === "recovery";
-  const total = db.query<{ total: number; source: number }, [string, number, number]>(`
+  const total = db.query<{ total: number; source: number }, [string, number, number, string]>(`
     SELECT count(*) AS total, coalesce(sum(CASE WHEN ip_hash=? THEN 1 ELSE 0 END), 0) AS source
-    FROM sponsor WHERE funded_at >= ? AND (kind IN ('initial', 'recovery')) = ?
-  `).get(ipHash, day, Number(coins))!;
+    FROM sponsor WHERE funded_at >= ? AND (kind IN ('initial', 'recovery')) = ? AND pool = ?
+  `).get(ipHash, day, Number(coins), pool)!;
   const limit = {
     initial: budget.initialGrantsPerAccount,
     recovery: budget.recoveryGrantsPerAccount,
@@ -46,18 +73,24 @@ function reserve(account: Account, ip: string, kind: Kind) {
   const previous = db.query<{ count: number }, [string, string, number]>(`
     SELECT count(*) AS count FROM sponsor WHERE pubkey = ? AND kind = ? AND funded_at >= ?
   `).get(account.pubkey, kind, kind === "topup" ? day : 0)!;
-  if (previous.count >= limit || total.total >= (coins ? budget.grantsPerDay : budget.creditsPerDay) ||
-      total.source >= (coins ? budget.grantsPerIpPerDay : budget.creditsPerIpPerDay)) {
-    throw new CreditError("Demo credit limit reached. Try again tomorrow.");
+  const dailyLimit = judge
+    ? (coins ? budget.judgeGrantsPerDay : budget.judgeCreditsPerDay)
+    : (coins ? budget.grantsPerDay : budget.creditsPerDay);
+  const ipLimit = coins ? budget.grantsPerIpPerDay : budget.creditsPerIpPerDay;
+  if (previous.count >= limit || total.total >= dailyLimit || (!judge && total.source >= ipLimit)) {
+    if (coins) throw new CreditError("Automatic test funds are unavailable for this account.", "funding_required");
+    throw new CreditError("The demo credit limit has been reached for today.");
   }
 
   const id = randomUUID();
-  db.query("INSERT INTO sponsor(id, pubkey, ip_hash, kind, funded_at) VALUES (?, ?, ?, ?, ?)")
-    .run(id, account.pubkey, ipHash, kind, now);
+  db.query("INSERT INTO sponsor(id, pubkey, ip_hash, kind, funded_at, pool) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(id, account.pubkey, ipHash, kind, now, pool);
   return id;
 }
 
-export class CreditError extends Error {}
+export class CreditError extends Error {
+  constructor(message: string, readonly code?: string) { super(message); }
+}
 
 async function releaseStalledFunding(pubkey: string, channels: Channel[]) {
   const channel = channels.find(row => ["NegotiatingFunding", "CollaboratingFundingTx"].includes(row.state.state_name));
@@ -86,8 +119,8 @@ export async function requestChannel(account: Account, ip: string) {
 
     const funding = prepareFunding(account.funding_key);
     if (!creditEnabled()) throw new CreditError("New payment accounts are unavailable right now.");
-    const pending = db.query<{ id: string; created_at: number }, [string]>(
-      "SELECT id, created_at FROM opening WHERE pubkey = ?",
+    const pending = db.query<{ id: string; created_at: number; contribution: string }, [string]>(
+      "SELECT id, created_at, contribution FROM opening WHERE pubkey = ?",
     ).get(account.pubkey);
     const latestFailure = pending && channels.find(channel =>
       Number(channel.created_at) >= pending.created_at - 3_000 &&
@@ -102,7 +135,7 @@ export async function requestChannel(account: Account, ip: string) {
     if (await releaseStalledFunding(account.pubkey, channels)) return { phase: "connecting", closed };
 
     if (pending && !latestFailure && Date.now() - pending.created_at < 180_000) {
-      return { phase: "accept", temporaryId: pending.id, closed };
+      return { phase: "accept", temporaryId: pending.id, contribution: pending.contribution, closed };
     }
     if (negotiating) return { phase: "opening", closed };
 
@@ -127,7 +160,8 @@ export async function requestChannel(account: Account, ip: string) {
       db.query("UPDATE sponsor SET status = 'complete', signed_tx = NULL WHERE id = ?").run(existing.id);
     }
 
-    if (!await needsGrant(funding)) {
+    const contribution = await walletContribution(funding);
+    if (contribution) {
       // An abandoned tab may leave the hub's spendable input reserved.
       const stale = db.query<{ pubkey: string }, [number, string]>(`
         SELECT pubkey FROM opening WHERE created_at < ? AND pubkey != ?
@@ -144,9 +178,9 @@ export async function requestChannel(account: Account, ip: string) {
         throw error;
       });
       if (!result) return { phase: "connecting", closed };
-      db.query("INSERT INTO opening(pubkey, id, created_at) VALUES (?, ?, ?)")
-        .run(account.pubkey, result.temporary_channel_id, Date.now());
-      return { phase: "accept", temporaryId: result.temporary_channel_id, closed };
+      db.query("INSERT INTO opening(pubkey, id, created_at, contribution) VALUES (?, ?, ?, ?)")
+        .run(account.pubkey, result.temporary_channel_id, Date.now(), contribution);
+      return { phase: "accept", temporaryId: result.temporary_channel_id, contribution, closed };
     }
 
     const sponsor = db.query("SELECT 1 FROM sponsor WHERE pubkey = ? AND kind = 'initial' AND status = 'complete'")
