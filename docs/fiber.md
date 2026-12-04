@@ -103,3 +103,7 @@ shared receipt shows 22 confirmed payments, four failed attempts and zero
 pending payments. The student spent 0.2244 CKB, including 0.0044 CKB in
 forwarding fees.
 [Hosted test receipt](https://lessonfare.geiser.cloud/r/5caeaec1-e59f-4801-8f8d-5fbe6a4f8373)
+
+The tutor in the same rehearsal cashed out from its original channel. The
+cooperative close committed on-chain and the app displayed its explorer link.
+[Rehearsal cash-out](https://pudge.explorer.nervos.org/transaction/0x89181c4db74bc01f029b19bf97233ccbdce9ec4479946e755ff078ce9f680313)
