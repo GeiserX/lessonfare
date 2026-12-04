@@ -35,7 +35,9 @@ const overrides = ingress ? { [proxyHosts[0]]: ingress, [proxyHosts[1]]: ingress
 const tutorTransport = await transport(proxyHosts, overrides);
 const studentTransport = await transport(proxyHosts, overrides);
 const drops = Number(process.env.LESSONFARE_DROPS ?? "1");
-const fullCut = process.env.LESSONFARE_ISOLATED_STUDENT === "1";
+const isolatedRole = process.env.LESSONFARE_ISOLATED_TUTOR === "1" ? "tutor"
+  : process.env.LESSONFARE_ISOLATED_STUDENT === "1" ? "student" : null;
+const fullCut = isolatedRole !== null;
 if (fullCut && (!ingress || drops !== 1)) throw new Error("Specify ingress and one drop for the isolated recording.");
 if (!Number.isInteger(drops) || drops < 0 || drops > 20) throw new Error("Choose 0 to 20 outages");
 const launchOptions = {
@@ -64,7 +66,7 @@ async function open(role: "tutor" | "student", proxy: Awaited<ReturnType<typeof 
     return "";
   }) : "";
   const saved = stateText ? JSON.parse(stateText) as SavedBrowser : undefined;
-  const driver = role === "student" && isolated ? isolated.browser : browser;
+  const driver = role === isolatedRole && isolated ? isolated.browser : browser;
   const context = await driver.newContext({
     storageState: saved?.storage,
     permissions: ["camera", "microphone"],
@@ -312,7 +314,7 @@ try {
     if (cutEvidence) await waitForRehearsal(cutEvidence);
     for (let i = 0; i < drops; i++) {
       const seconds = fullCut ? 15 : [5, 15, 30][i % 3];
-      const dropTutor = i % 2 !== 0;
+      const dropTutor = fullCut ? isolatedRole === "tutor" : i % 2 !== 0;
       const network = isolated ?? (dropTutor ? tutorTransport : studentTransport);
       const online = dropTutor ? student.page : tutor.page;
       const disconnectedAt = Date.now();

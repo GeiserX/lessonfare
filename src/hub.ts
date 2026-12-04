@@ -77,6 +77,17 @@ export async function fundingChannelsFor(pubkey: string) {
   return [...new Map([...pending.channels, ...channels].map(channel => [channel.channel_id, channel])).values()];
 }
 
+export async function refreshPeer(pubkey: string) {
+  const channels = await channelsFor(pubkey);
+  if (channels.some(channel => channel.pending_tlcs.length)) return false;
+  try {
+    await hubRpc("disconnect_peer", { pubkey });
+  } catch (error) {
+    if (!/not (connected|found)|does not exist/i.test(String(error))) throw error;
+  }
+  return true;
+}
+
 export async function routeTo(pubkey: string): Promise<HopHint | null> {
   const [channels, { peers }] = await Promise.all([
     channelsFor(pubkey),

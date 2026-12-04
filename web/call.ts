@@ -28,6 +28,7 @@ export class Call {
   private walletBeat = Number.NEGATIVE_INFINITY;
   private checkingTransport = false;
   private nextWalletCheck = 0;
+  private checkingWallet = false;
   private reopenWallet = false;
   private nextAction = 0;
   private working = false;
@@ -293,7 +294,7 @@ export class Call {
         (!this.began || restartVideo)) {
       void this.offer(this.began);
     }
-    if (!this.connecting && performance.now() >= this.nextWalletCheck) void this.checkWallet();
+    if (!this.connecting && !this.checkingWallet && performance.now() >= this.nextWalletCheck) void this.checkWallet();
   }
 
   private async offer(restart: boolean) {
@@ -314,11 +315,14 @@ export class Call {
   }
 
   private async checkWallet() {
+    this.checkingWallet = true;
     this.nextWalletCheck = performance.now() + 2_500;
     try {
       if (this.reopenWallet) {
         this.walletBeat = Number.NEGATIVE_INFINITY;
         this.routeProbed = false;
+        const { ready } = await api<{ ready: boolean }>("lesson-reconnect", { id: this.snapshot.lesson.id });
+        if (!ready) return;
         await this.wallet.reconnect();
         this.reopenWallet = false;
       } else if (!this.walletFresh()) {
@@ -342,6 +346,7 @@ export class Call {
     } catch {
       if (!this.lifetime.signal.aborted) this.problem("Restoring your payment account. Payments are paused.");
     } finally {
+      this.checkingWallet = false;
       this.recoveryRequested = false;
     }
   }
@@ -454,6 +459,7 @@ export class Call {
     const grace = lesson.paidUntil > 0 && timeLeft > -PAYMENT_GRACE_MS;
     if (lesson.paidTicks > this.seenPaid) this.freeReconnectUntil = 0;
     const freeReconnect = performance.now() < this.freeReconnectUntil;
+    const paymentConnection = performance.now() - this.lease < STALE_AFTER_MS;
     const mediaOn = !this.ending && !lesson.paused && this.rtc() && this.socket.connected && this.remoteOnline &&
       (free || freeReconnect || grace);
     for (const track of this.media.getTracks()) {
@@ -464,7 +470,7 @@ export class Call {
     remote.muted = !mediaOn;
     const label = this.ending ? "Ending your lesson…" : lesson.paused ? "Paused for a break" : !this.rtc() || !this.socket.connected || !this.remoteOnline
       ? now - this.timerStarted < TICK_MS ? "Connecting your lesson…" : "Connection lost. Payments paused."
-      : free ? "Free minutes" : covered || grace ? "Payments live"
+      : free ? "Free minutes" : (covered || grace) && paymentConnection ? "Payments live"
       : freeReconnect ? "Video restored. Payments are reconnecting."
       : this.recoveryRequested ? "Restoring your payment account…" : "Waiting for payment";
     if (this.status !== label) {

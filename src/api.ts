@@ -1,6 +1,6 @@
 import { accountFor, authenticate, challenge } from "./auth.ts";
 import { CreditError, redeemJudgeCode, requestChannel, requestCredit } from "./credit.ts";
-import { creditEnabled, routeTo } from "./hub.ts";
+import { creditEnabled, refreshPeer, routeTo } from "./hub.ts";
 import { available, current, incoming, receipt, results } from "./lessons.ts";
 import { BASE, type Tutor } from "./protocol.ts";
 import { db, findLesson, findTutor } from "./store.ts";
@@ -10,6 +10,7 @@ const UUID = /^[0-9a-f-]{36}$/;
 const cookieName = "lf_session";
 const PHOTO = /^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/;
 const demoHandles = (process.env.LESSONFARE_DEMO_HANDLES ?? "").split(",").filter(value => SLUG.test(value));
+const recentReconnects = new Map<string, number>();
 
 export function isSameOrigin(request: Request) {
   const target = process.env.LESSONFARE_ORIGIN ?? new URL(request.url).origin;
@@ -144,6 +145,27 @@ export async function api(request: Request, path: string, ip: string): Promise<R
       }
       const hint = await routeTo(lesson.tutor_key);
       return json({ hint });
+    }
+    if (path === "/api/lesson-reconnect") {
+      const lesson = typeof data.id === "string" ? findLesson(data.id) : null;
+      if (!lesson || lesson.stage !== "active" ||
+          (lesson.tutor_key !== account.pubkey && lesson.student_key !== account.pubkey)) {
+        return json({ error: "This lesson is unavailable." }, 404);
+      }
+      const now = Date.now();
+      for (const [key, at] of recentReconnects) {
+        if (now - at >= 15_000) recentReconnects.delete(key);
+      }
+      if (recentReconnects.has(account.pubkey)) return json({ ready: true });
+      recentReconnects.set(account.pubkey, now);
+      try {
+        const ready = await refreshPeer(account.pubkey);
+        if (!ready) recentReconnects.delete(account.pubkey);
+        return json({ ready });
+      } catch (error) {
+        recentReconnects.delete(account.pubkey);
+        throw error;
+      }
     }
     if (path === "/api/channel") return json(await requestChannel(account, ip));
     if (path === "/api/credit") return json(await requestCredit(account, ip, data.topUp === true));
