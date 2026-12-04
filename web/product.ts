@@ -226,7 +226,7 @@ async function earnings(tutor: Tutor) {
   app.innerHTML = `
     <section class="panel stack">
       <h1>Your earnings</h1>
-      <dl><div><dt>Available to cash out</dt><dd id="cash-balance">Checking…</dd></div>
+      <dl><div><dt>Available earnings</dt><dd id="cash-balance">Checking…</dd></div>
         <div><dt>Today</dt><dd id="today">0 CKB</dd></div><div><dt>Past 7 days</dt><dd id="week">0 CKB</dd></div></dl>
       <p id="progress" role="status"></p>
       <div id="history"></div>
@@ -272,7 +272,7 @@ async function earnings(tutor: Tutor) {
         });
         output("Your cash-out is settling on the test network.");
         const old = active.channel_id;
-        for (let attempt = 0; attempt < 15; attempt++) {
+        for (let attempt = 0; attempt < 60; attempt++) {
           await pause(3_000);
           const { channels } = await wallet.rpc<{ channels: { channel_id: string; shutdown_transaction_hash?: string }[] }>(
             "list_channels", { include_closed: true },

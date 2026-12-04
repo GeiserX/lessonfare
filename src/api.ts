@@ -1,9 +1,9 @@
 import { accountFor, authenticate, challenge } from "./auth.ts";
 import { CreditError, requestChannel, requestCredit } from "./credit.ts";
-import { creditEnabled } from "./hub.ts";
+import { creditEnabled, routeTo } from "./hub.ts";
 import { available, incoming, receipt, results } from "./lessons.ts";
 import { BASE, type Tutor } from "./protocol.ts";
-import { db, findTutor } from "./store.ts";
+import { db, findLesson, findTutor } from "./store.ts";
 
 const SLUG = /^[a-z0-9-]{1,70}$/;
 const UUID = /^[0-9a-f-]{36}$/;
@@ -121,6 +121,14 @@ export async function api(request: Request, path: string, ip: string): Promise<R
     return lesson ? json(lesson) : json({ error: "Your tutor is unavailable. Try again in a moment." }, 409);
   }
   try {
+    if (path === "/api/lesson-route") {
+      const lesson = typeof data.id === "string" ? findLesson(data.id) : null;
+      if (!lesson || lesson.student_key !== account.pubkey || lesson.stage !== "active") {
+        return json({ error: "This lesson is unavailable." }, 404);
+      }
+      const hint = await routeTo(lesson.tutor_key);
+      return json({ hint });
+    }
     if (path === "/api/channel") return json(await requestChannel(account, ip));
     if (path === "/api/credit") return json(await requestCredit(account, ip, data.topUp === true));
   } catch (error) {

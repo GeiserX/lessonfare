@@ -1,6 +1,6 @@
 import { HEARTBEAT_MS, STALE_AFTER_MS, TICK_MS } from "../src/heartbeat.ts";
-import { feeLimit, type Invoice, type Lesson, type Role, hex, tickAmount } from "../src/protocol.ts";
-import { addCredit, amountText, channel, duration, ensureChannel, html, pause, type Signal, type Wallet } from "./client.ts";
+import { feeLimit, type HopHint, type Invoice, type Lesson, type Role, hex, tickAmount } from "../src/protocol.ts";
+import { addCredit, amountText, api, channel, duration, ensureChannel, html, pause, type Signal, type Wallet } from "./client.ts";
 
 type Snapshot = { lesson: Lesson; peer: string; invoice: Invoice | null; connected: boolean; peerOnline: boolean; at: number };
 type Wire = { description?: RTCSessionDescriptionInit; ice?: RTCIceCandidateInit };
@@ -29,6 +29,7 @@ export class Call {
   private ending = false;
   private began = false;
   private routeProbed = false;
+  private hopHint: HopHint | null = null;
   private balance = 0;
   private paidIdentities = new Map<string, number>();
   private readonly lifetime = new AbortController();
@@ -179,6 +180,7 @@ export class Call {
         timeout: "0x4",
         max_fee_rate: "0x19",
         max_fee_amount: feeLimit(invoice.amount),
+        ...(this.hopHint ? { hop_hints: [this.hopHint] } : {}),
       });
       if (result.payment_hash !== invoice.hash) throw new Error("Unexpected payment identifier");
       this.problem("");
@@ -322,11 +324,14 @@ export class Call {
         if (Number(parsed.amount) !== invoice.amount || parsed.data.payment_hash !== invoice.hash ||
             payee !== this.snapshot.peer) throw new Error("The requested payment changed.");
         if (!this.routeProbed) {
+          const { hint } = await api<{ hint: HopHint | null }>("lesson-route", { id: lesson.id });
+          this.hopHint = hint;
           await this.wallet.rpc("send_payment", {
             invoice: invoice.address,
             max_fee_rate: "0x19",
             max_fee_amount: feeLimit(invoice.amount),
             timeout: "0x4",
+            ...(hint ? { hop_hints: [hint] } : {}),
             dry_run: true,
           });
           this.routeProbed = true;

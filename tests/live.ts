@@ -95,6 +95,7 @@ try {
   console.log("payment resumed after break");
 
   const outages = [];
+  let outageFailure: unknown;
   for (let i = 0; i < drops; i++) {
     const seconds = [5, 15, 30][i % 3];
     const dropTutor = i % 2 !== 0;
@@ -116,6 +117,10 @@ try {
       outages.push(restored);
       console.log("recovered", JSON.stringify(restored));
       await Bun.write(directory + "/outages.json", JSON.stringify(outages, null, 2) + "\n");
+    } catch (error) {
+      outageFailure = error;
+      console.error("Outage rehearsal stopped after " + outages.length + " successful recoveries", error);
+      break;
     } finally {
       network.restore();
     }
@@ -142,8 +147,9 @@ try {
   tutor.page.once("dialog", dialog => void dialog.accept());
   await tutor.page.getByRole("button", { name: "Cash out to your passkey account" }).click({ timeout: 45_000 });
   const settlement = tutor.page.getByRole("link", { name: "Track settlement" });
-  await settlement.waitFor({ timeout: 60_000 });
+  await settlement.waitFor({ timeout: 190_000 });
   console.log("cash-out", await settlement.getAttribute("href"));
+  if (outageFailure) throw outageFailure;
 } catch (error) {
   for (const [index, context] of browser.contexts().entries()) {
     const page = context.pages()[0];

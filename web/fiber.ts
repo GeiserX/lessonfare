@@ -2,10 +2,9 @@ import { Fiber } from "@nervosnetwork/fiber-js";
 import { PasskeyCredentialProvider, scriptToAddress } from "@fiber-pay/sdk/browser";
 import { parseDocument } from "yaml";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import { authMessage } from "../src/protocol.ts";
+import { authMessage, HUB_KEY } from "../src/protocol.ts";
 
 export const HUB = "/dns4/fiber-hub.geiser.cloud/tcp/443/wss/p2p/QmUJ2vBhXKcwUKX2utNZBi9HYVPgFrhr8vxLNqp7UjuBtS";
-export const HUB_KEY = "02af25104b8074615556d81f48be55f3f19a9073f69477c492c378cd012744cfa5";
 
 type Script = Parameters<typeof scriptToAddress>[0];
 export type BrowserWallet = Awaited<ReturnType<typeof openWallet>>;

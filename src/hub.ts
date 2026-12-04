@@ -1,5 +1,5 @@
 import { ccc } from "@ckb-ccc/core";
-import { hex, DEMO_AMOUNT } from "./protocol.ts";
+import { hex, DEMO_AMOUNT, HUB_KEY, type HopHint } from "./protocol.ts";
 
 const RPC = "http://127.0.0.1:8227";
 const SHA = /^0x[a-f0-9]{64}$/;
@@ -19,6 +19,8 @@ export type Channel = {
   local_shutdown_script?: unknown;
   shutdown_transaction_hash?: string;
   channel_outpoint?: string;
+  tlc_fee_proportional_millionths: string;
+  tlc_expiry_delta: string;
 };
 
 export type Funding = Awaited<ReturnType<typeof prepareFunding>>;
@@ -60,6 +62,18 @@ export async function channelsFor(pubkey: string) {
     include_closed: true,
   });
   return reply.channels;
+}
+
+export async function routeTo(pubkey: string): Promise<HopHint | null> {
+  const channel = (await channelsFor(pubkey)).find(row =>
+    row.state.state_name === "ChannelReady" && row.channel_outpoint);
+  if (!channel?.channel_outpoint) return null;
+  return {
+    pubkey: HUB_KEY,
+    channel_outpoint: channel.channel_outpoint,
+    fee_rate: channel.tlc_fee_proportional_millionths,
+    tlc_expiry_delta: channel.tlc_expiry_delta,
+  };
 }
 
 export function prepareFunding(pubkey: string) {

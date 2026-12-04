@@ -2,6 +2,14 @@ export const BASE = 100_000_000;
 export const TICK_SECONDS = 5;
 export const FEE_RATE = 25;
 export const DEMO_AMOUNT = 10 * BASE;
+export const HUB_KEY = "02af25104b8074615556d81f48be55f3f19a9073f69477c492c378cd012744cfa5";
+
+export type HopHint = {
+  pubkey: string;
+  channel_outpoint: string;
+  fee_rate: string;
+  tlc_expiry_delta: string;
+};
 
 export type Role = "tutor" | "student";
 

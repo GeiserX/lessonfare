@@ -381,8 +381,18 @@ async function startStudy() {
     clearInterval(beat);
     for (const [wallet, channel] of [[student, studentChannel], [tutor, tutorChannel]] as const) {
       try {
+        await waitFor(async () => {
+          const row = (await getChannels(wallet.pubkey)).channels.find(row => row.channel_id === channel);
+          return Boolean(row && BigInt(row.offered_tlc_balance) === 0n && BigInt(row.received_tlc_balance) === 0n);
+        }, 10_000);
         await fnn("channel", "shutdown_channel", "--channel-id", sha(channel), "--fee-rate", "1000");
-        console.log("shutdown requested", pubkey(wallet.pubkey), channel);
+        const settled = await waitFor(async () => {
+          const row = (await getChannels(wallet.pubkey)).channels.find(row => row.channel_id === channel);
+          if (row?.state.state_name === "Closed") return row;
+          await Bun.sleep(1_750);
+          return false;
+        }, 120_000);
+        console.log("shutdown", channel, JSON.stringify(settled.state));
       } catch (error) {
         console.error("shutdown", String(error));
       }
