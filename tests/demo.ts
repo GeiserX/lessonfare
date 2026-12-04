@@ -82,7 +82,14 @@ try {
   });
   await page.screenshot({ path: directory + "/landing.png" });
   await page.getByRole("link", { name: "Try a demo lesson" }).click();
-  await page.getByRole("heading", { name: "LessonFare demo tutor", exact: true }).waitFor();
+  const tutorHeading = page.getByRole("heading", { name: "LessonFare demo tutor", exact: true });
+  const tutorDeadline = Date.now() + 90_000;
+  while (!await tutorHeading.isVisible() && Date.now() < tutorDeadline) {
+    const again = page.getByRole("button", { name: "Check again", exact: true });
+    if (await again.isVisible()) await again.click();
+    await sleep(2_000);
+  }
+  await tutorHeading.waitFor({ timeout: 5_000 });
   await page.getByLabel("Your display name").fill("Ada");
   const started = Date.now();
   await page.getByRole("button", { name: "Continue with passkey" }).click();
