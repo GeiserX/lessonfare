@@ -2,6 +2,9 @@
 
 LessonFare runs on CKB testnet. The current preview uses test CKB for lesson
 rates and demo credit. The planned test-dollar version uses RUSD.
+The example USD estimates use USD 0.0009 per mainnet CKB, rounded on
+December 4, 2026. Test CKB has no cash value.
+[Mainnet CKB price reference](https://www.coingecko.com/en/coins/nervos-network)
 
 ```mermaid
 flowchart LR
@@ -110,6 +113,14 @@ and WebSocket connections and refuses new ones for 5, 15 or 30 seconds.
 Both browsers still verify the site's TLS certificate. The test uses real
 Fiber payments and synthetic video and audio. Its results go in
 `test-results/live/outages.json`.
+
+Use `node tests/demo.ts` for the one-browser demo check. The test needs
+Playwright and a current Chromium. On a Docker test host, set
+`LESSONFARE_DROPS=20` and `LESSONFARE_TEST_INGRESS` to the shared ingress
+address for the app and hub. The test detaches the student container's
+network and checks that WebRTC receives zero video bytes while detached.
+It waits for a fresh payment after reconnecting. Results go in
+`test-results/demo/network-cuts.json`.
 
 ## Deploy a release
 
