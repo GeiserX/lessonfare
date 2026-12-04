@@ -2,7 +2,7 @@ import { HEARTBEAT_MS, STALE_AFTER_MS, TICK_MS } from "../src/heartbeat.ts";
 import { feeLimit, type Invoice, type Lesson, type Role, hex, tickAmount } from "../src/protocol.ts";
 import { addCredit, amountText, channel, duration, ensureChannel, html, pause, type Signal, type Wallet } from "./client.ts";
 
-type Snapshot = { lesson: Lesson; peer: string; invoice: Invoice | null; connected: boolean; at: number };
+type Snapshot = { lesson: Lesson; peer: string; invoice: Invoice | null; connected: boolean; peerOnline: boolean; at: number };
 type Wire = { description?: RTCSessionDescriptionInit; ice?: RTCIceCandidateInit };
 
 export class Call {
@@ -12,6 +12,7 @@ export class Call {
   private data?: RTCDataChannel;
   private heartbeat = Number.NEGATIVE_INFINITY;
   private lease = Number.NEGATIVE_INFINITY;
+  private remoteOnline = false;
   private loop: number;
   private rtcQueue = Promise.resolve();
   private pendingIce: RTCIceCandidateInit[] = [];
@@ -24,6 +25,7 @@ export class Call {
   private nextWalletCheck = 0;
   private nextAction = 0;
   private working = false;
+  private ending = false;
   private began = false;
   private routeProbed = false;
   private balance = 0;
@@ -31,6 +33,7 @@ export class Call {
   private readonly lifetime = new AbortController();
   private lastInvoice?: Invoice;
   private status = "";
+  private seenPaid = 0;
   private timerStarted = Date.now();
 
   constructor(
@@ -51,7 +54,11 @@ export class Call {
           <figure><video id="local-video" autoplay playsinline muted aria-label="Your camera"></video><figcaption>You</figcaption></figure>
         </div>
         <section class="meter stack" aria-label="Lesson meter">
-          <p id="call-status" role="status" aria-live="polite">Connecting your lesson…</p>
+          <div class="meter-state">
+            <span class="dot" id="payment-pulse" aria-hidden="true"></span>
+            <p id="call-status" role="status" aria-live="polite">Connecting your lesson…</p>
+            <span id="free-clock"></span>
+          </div>
           <dl><div><dt>Rate</dt><dd>${amountText(snapshot.lesson.rate)}/min</dd></div>
             <div><dt>Time paid</dt><dd id="paid-time">00:00</dd></div>
             <div><dt>${role === "student" ? "Spent" : "Earned"}</dt><dd id="paid-amount">0 CKB</dd></div>
@@ -68,7 +75,11 @@ export class Call {
         <p class="small">Keep this tab open during the lesson. Payments settle in 5-second steps.</p>
       </section>`;
     this.el<HTMLVideoElement>("local-video").srcObject = media;
-    this.el<HTMLButtonElement>("end").onclick = () => this.send({ type: "end" });
+    this.el<HTMLButtonElement>("end").onclick = event => {
+      this.ending = true;
+      (event.currentTarget as HTMLButtonElement).disabled = true;
+      this.beat();
+    };
     this.el<HTMLButtonElement>("pause")?.addEventListener("click", () =>
       this.send({ type: "pause", paused: !this.snapshot.lesson.paused }));
     this.el<HTMLButtonElement>("topup")?.addEventListener("click", () => void this.topUp());
@@ -143,12 +154,13 @@ export class Call {
       return;
     }
     if (snapshot.invoice) this.lastInvoice = snapshot.invoice;
-    this.setLease(snapshot.connected);
+    this.setLease(snapshot.connected, snapshot.peerOnline);
     this.updateMeter();
   }
 
-  setLease(connected: boolean) {
+  setLease(connected: boolean, peerOnline = false) {
     this.lease = connected ? performance.now() : Number.NEGATIVE_INFINITY;
+    this.remoteOnline = peerOnline;
   }
 
   async pay(invoice: Invoice) {
@@ -182,7 +194,7 @@ export class Call {
   }
 
   private payable() {
-    return this.rtc() && this.walletFresh() && this.socket.connected &&
+    return !this.ending && this.rtc() && this.walletFresh() && this.socket.connected &&
       performance.now() - this.lease < STALE_AFTER_MS && !this.snapshot.lesson.paused;
   }
 
@@ -208,6 +220,12 @@ export class Call {
 
   private beat() {
     if (this.lifetime.signal.aborted) return;
+    if (this.ending) {
+      this.send({ type: "end" });
+      this.send({ type: "beat", rtc: false, wallet: false });
+      this.updateMeter();
+      return;
+    }
     if (this.data?.readyState === "open") this.data.send("pulse");
     this.send({ type: "beat", rtc: this.rtc(), wallet: this.walletFresh() });
     if (!this.checkingTransport) void this.checkTransport();
@@ -342,7 +360,7 @@ export class Call {
     const now = Date.now();
     const free = lesson.freeLeftMs > 0;
     const timeLeft = lesson.paidUntil - now;
-    const mediaOn = !lesson.paused && this.rtc() && this.socket.connected &&
+    const mediaOn = !this.ending && !lesson.paused && this.rtc() && this.socket.connected && this.remoteOnline &&
       (free || timeLeft > -3_000 && lesson.paidUntil > 0);
     for (const track of this.media.getTracks()) {
       const toggle = this.el<HTMLButtonElement>(track.kind === "audio" ? "mic" : "cam");
@@ -350,7 +368,7 @@ export class Call {
     }
     const remote = this.el<HTMLVideoElement>("remote-video");
     remote.muted = !mediaOn;
-    const label = lesson.paused ? "Paused for a break" : !this.rtc() || !this.socket.connected
+    const label = this.ending ? "Ending your lesson…" : lesson.paused ? "Paused for a break" : !this.rtc() || !this.socket.connected || !this.remoteOnline
       ? now - this.timerStarted < TICK_MS ? "Connecting your lesson…" : "Connection lost. Payments paused."
       : free ? "Free minutes" : this.recoveryRequested ? "Restoring your payment account…"
       : timeLeft > 0 ? "Payments live" : "Waiting for payment";
@@ -358,10 +376,19 @@ export class Call {
       this.status = label;
       this.el("call-status").textContent = label;
     }
+    this.el("free-clock").textContent = free && label === "Free minutes" ? duration(lesson.freeLeftMs) + " left" : "";
+    if (lesson.paidTicks > this.seenPaid) {
+      this.seenPaid = lesson.paidTicks;
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        this.el("payment-pulse").animate([{ opacity: .2, scale: "1" }, { opacity: 1, scale: "1.35" },
+          { opacity: 1, scale: "1" }], { duration: 420 });
+      }
+    }
     this.el("paid-time").textContent = duration(lesson.paidTicks * TICK_MS);
     this.el("paid-amount").textContent = amountText(lesson.paid + (this.role === "student" ? lesson.fee : 0));
     if (this.role === "student") {
-      this.el("balance").textContent = amountText(this.balance);
+      const minutesLeft = Math.floor(this.balance / (1.02 * lesson.rate));
+      this.el("balance").textContent = amountText(this.balance) + " · " + minutesLeft + " min";
       this.el<HTMLButtonElement>("topup").hidden = !this.ready || this.balance >= 200_000_000;
     } else {
       this.el("pause").textContent = lesson.paused ? "Resume" : "Pause";

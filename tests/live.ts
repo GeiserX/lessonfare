@@ -1,8 +1,14 @@
 import { mkdir } from "node:fs/promises";
 import { chromium, type BrowserContext, type Page } from "playwright";
+import { transport } from "./transport.ts";
 
 const site = process.env.LESSONFARE_TEST_URL ?? "https://lessonfare.geiser.cloud";
 const directory = "test-results/live";
+const proxyHosts = [new URL(site).hostname, "fiber-hub.geiser.cloud", "testnet.ckbapp.dev"];
+const tutorTransport = await transport(proxyHosts);
+const studentTransport = await transport(proxyHosts);
+const drops = Number(process.env.LESSONFARE_DROPS ?? "1");
+if (!Number.isInteger(drops) || drops < 0 || drops > 20) throw new Error("Choose 0 to 20 outages");
 const browser = await chromium.launch({
   args: [
     "--use-fake-ui-for-media-stream",
@@ -11,8 +17,11 @@ const browser = await chromium.launch({
   ],
 });
 
-async function open(): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await browser.newContext({ permissions: ["camera", "microphone"] });
+async function open(proxy: Awaited<ReturnType<typeof transport>>): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({
+    permissions: ["camera", "microphone"],
+    proxy: drops ? { server: proxy.url } : undefined,
+  });
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
@@ -43,7 +52,7 @@ async function awaitText(page: Page, selector: string, expected: string, timeout
 
 try {
   await mkdir(directory, { recursive: true });
-  const tutor = await open();
+  const tutor = await open(tutorTransport);
   await tutor.page.goto(site);
   if (!await tutor.page.evaluate(() => crossOriginIsolated)) throw new Error("Cross-origin isolation is disabled");
   await tutor.page.getByRole("link", { name: "I teach" }).click();
@@ -57,7 +66,7 @@ try {
   await awaitText(tutor.page, "#progress", "available for a lesson", 190_000);
   console.log("tutor account ready");
 
-  const student = await open();
+  const student = await open(studentTransport);
   await student.page.goto(link);
   await student.page.getByLabel("Your display name").fill("Ada");
   await student.page.getByRole("button", { name: "Continue with passkey" }).click();
@@ -66,6 +75,12 @@ try {
   console.log("lesson accepted");
   await awaitText(tutor.page, "#call-status", "Payments live", 60_000);
   await awaitText(student.page, "#call-status", "Payments live", 15_000);
+  for (const peer of [student, tutor]) {
+    await peer.page.waitForFunction(() => {
+      const video = document.querySelector<HTMLVideoElement>("#remote-video");
+      return video?.srcObject instanceof MediaStream && video.readyState >= 2 && video.videoWidth > 0;
+    }, undefined, { timeout: 15_000 });
+  }
   await student.page.screenshot({ path: directory + "/lesson-student.png" });
   await tutor.page.screenshot({ path: directory + "/lesson-tutor.png" });
   const paidBefore = await tutor.page.locator("#paid-time").textContent();
@@ -79,6 +94,34 @@ try {
     paidBefore, { timeout: 25_000 });
   console.log("payment resumed after break");
 
+  const outages = [];
+  for (let i = 0; i < drops; i++) {
+    const seconds = [5, 15, 30][i % 3];
+    const dropTutor = i % 2 !== 0;
+    const network = dropTutor ? tutorTransport : studentTransport;
+    const online = dropTutor ? student.page : tutor.page;
+    const disconnectedAt = Date.now();
+    const initialPaid = await online.locator("#paid-time").textContent();
+    network.cut();
+    try {
+      await awaitText(online, "#call-status", "Connection lost", 6_000);
+      const pausedAfterMs = Date.now() - disconnectedAt;
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, seconds * 1_000 - pausedAfterMs)));
+      const pausedPaid = await online.locator("#paid-time").textContent();
+      if (initialPaid !== pausedPaid) throw new Error("Paid time changed during the disconnected interval.");
+      network.restore();
+      await online.waitForFunction(previous => document.querySelector("#paid-time")?.textContent !== previous,
+        pausedPaid, { timeout: 35_000 });
+      const restored = { seconds, role: dropTutor ? "tutor" : "student", pausedAfterMs };
+      outages.push(restored);
+      console.log("recovered", JSON.stringify(restored));
+      await Bun.write(directory + "/outages.json", JSON.stringify(outages, null, 2) + "\n");
+    } finally {
+      network.restore();
+    }
+  }
+
+
   await student.page.getByRole("button", { name: "End lesson" }).click();
   await Promise.all([
     tutor.page.waitForURL("**/r/*"),
@@ -86,7 +129,8 @@ try {
   ]);
   if (tutor.page.url() !== student.page.url()) throw new Error("The two browsers received different receipts");
   const receipt = await tutor.page.locator(".receipt").innerText();
-  if (!/Payments confirmed by both sides · [2-9]\d* of [2-9]\d*/.test(receipt)) {
+  const confirmed = receipt.match(/Payments confirmed by both sides · (\d+) of (\d+)/);
+  if (!confirmed || Number(confirmed[1]) < 2 || confirmed[1] !== confirmed[2]) {
     throw new Error("The receipt did not record both payments: " + receipt);
   }
   await tutor.page.screenshot({ path: directory + "/receipt.png" });
@@ -110,4 +154,6 @@ try {
   throw error;
 } finally {
   await browser.close();
+  studentTransport.close();
+  tutorTransport.close();
 }

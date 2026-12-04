@@ -1,12 +1,12 @@
 import { BASE, TICK_SECONDS, type Invoice, type Lesson, type Role, type Tutor } from "../src/protocol.ts";
 import {
-  addCredit, amountText, api, channel, duration, ensureChannel, html, pause, Signal, unlock, type Wallet,
+  addCredit, amountText, api, channel, duration, ensureChannel, html, pause, Signal, unlock, waitForHub, type Wallet,
 } from "./client.ts";
 import { Call } from "./call.ts";
 
 const app = document.querySelector<HTMLElement>("#app")!;
 type Message = Record<string, unknown>;
-type Snapshot = { lesson: Lesson; peer: string; invoice: Invoice | null; connected: boolean; at: number };
+type Snapshot = { lesson: Lesson; peer: string; invoice: Invoice | null; connected: boolean; peerOnline: boolean; at: number };
 type Tick = { hash: string; sentAt: number; amount: number; fee: number; paid: boolean; received: boolean };
 let wallet: Wallet;
 let socket: Signal;
@@ -36,7 +36,7 @@ function handleSocket(message: Message) {
     return;
   }
   if (message.type === "lease") {
-    call?.setLease(message.connected === true);
+    call?.setLease(message.connected === true, message.peerOnline === true);
     return;
   }
   if (message.type === "send") {
@@ -236,7 +236,9 @@ async function earnings(tutor: Tutor) {
   app.querySelector("#back")?.addEventListener("click", () => tutorHome(tutor));
   try {
     const { lessons } = await api<{ lessons: Lesson[] }>("earnings");
-    await wallet.connect();
+    output("Reconnecting your payment account…");
+    await waitForHub(wallet);
+    output("");
     const active = await channel(wallet);
     const local = active ? Number(BigInt(active.local_balance)) : 0;
     const now = Date.now();
@@ -261,6 +263,7 @@ async function earnings(tutor: Tutor) {
       cash.disabled = true;
       try {
         await api("available", { available: false });
+        await waitForHub(wallet);
         await wallet.rpc("shutdown_channel", {
           channel_id: active.channel_id,
           close_script: wallet.lockScript,
@@ -281,8 +284,8 @@ async function earnings(tutor: Tutor) {
             break;
           }
         }
-      } catch (error) {
-        output(message(error));
+      } catch {
+        output("Cash-out could not start. Keep this tab open and try again.");
         cash.disabled = false;
       }
     };
@@ -305,9 +308,29 @@ export async function tutorCard(handle: string) {
           <label>Your display name<input name="name" required maxlength="48" autocomplete="nickname"></label>
           <button class="button">${tutor.available ? "Continue with passkey" : "Check availability"}</button>
         </form>
-        <div id="device" hidden><video autoplay playsinline muted aria-label="Your camera preview"></video></div>
+        <div id="device" class="stack" hidden>
+          <video autoplay playsinline muted aria-label="Your camera preview"></video>
+          <button class="quiet" id="speaker" type="button">Play speaker test</button>
+        </div>
         <p id="progress" role="status"></p>
       </section>`;
+    app.querySelector("#speaker")?.addEventListener("click", async () => {
+      const audio = new AudioContext();
+      try {
+        await audio.resume();
+        const tone = audio.createOscillator();
+        const volume = audio.createGain();
+        tone.frequency.value = 440;
+        volume.gain.value = .08;
+        tone.connect(volume).connect(audio.destination);
+        tone.onended = () => { void audio.close(); };
+        tone.start();
+        tone.stop(audio.currentTime + .45);
+      } catch {
+        output("The speaker test could not play.");
+        await audio.close();
+      }
+    });
     const form = app.querySelector<HTMLFormElement>("#booking")!;
     const button = form.querySelector<HTMLButtonElement>("button")!;
     form.onsubmit = async event => {

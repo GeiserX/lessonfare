@@ -1,5 +1,5 @@
 import type { ServerWebSocket } from "bun";
-import { mayStartTick, TICK_MS } from "./heartbeat.ts";
+import { mayStartTick, STALE_AFTER_MS, TICK_MS } from "./heartbeat.ts";
 import { HASH, hubRpc } from "./hub.ts";
 import { tickAmount } from "./protocol.ts";
 import {
@@ -34,6 +34,12 @@ function canPay(row: LessonRow, now: number) {
         clients.has(row.student_key) && clients.has(row.tutor_key)));
 }
 
+function peerOnline(row: LessonRow, key: string, now: number) {
+  const peer = key === row.tutor_key ? row.student_key : row.tutor_key;
+  const beat = hearts.get(row.id)?.get(peer);
+  return Boolean(clients.has(peer) && beat?.rtc && now - beat.at < STALE_AFTER_MS);
+}
+
 function announce(row: LessonRow) {
   const lesson = lessonView(row);
   const invoice = currentInvoice(row.id);
@@ -46,6 +52,7 @@ function announce(row: LessonRow) {
       peer: key === row.tutor_key ? row.student_key : row.tutor_key,
       invoice,
       connected: canPay(row, now),
+      peerOnline: peerOnline(row, key, now),
       at: now,
     });
   }
@@ -225,7 +232,8 @@ export const signalling = {
         if (previous && now - previous.at < 150 && previous.rtc === msg.rtc && previous.wallet === msg.wallet) break;
         beats.set(key, { at: now, rtc: msg.rtc === true, wallet: msg.wallet === true });
         hearts.set(row.id, beats);
-        send(key, { type: "lease", id: row.id, at: now, connected: canPay(row, now) });
+        send(key, { type: "lease", id: row.id, at: now, connected: canPay(row, now),
+          peerOnline: peerOnline(row, key, now) });
         break;
       }
       case "pause":

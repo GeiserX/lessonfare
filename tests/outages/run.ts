@@ -30,6 +30,7 @@ type Channel = {
   state: { state_name: string; state_flags?: string };
   offered_tlc_balance: string;
   received_tlc_balance: string;
+  local_balance: string;
 };
 
 async function fnn<T>(...args: string[]) {
@@ -40,7 +41,7 @@ async function fnn<T>(...args: string[]) {
       "fnn-cli", "--raw-data", "-o", "json", ...args],
     { timeout: 12_000 },
   );
-  return JSON.parse(stdout) as T;
+  return (stdout.trim() ? JSON.parse(stdout) : null) as T;
 }
 
 function fiberRelay() {
@@ -230,29 +231,31 @@ async function ready(wallet: Awaited<ReturnType<typeof open>>, fee: string) {
   });
 }
 
-async function send(page: Page, invoice: string) {
-  return rpc<{ payment_hash: string }>(page, "send_payment", {
-    invoice,
+async function onePayment(student: Page, tutor: Page, tutorKey: string, tutorChannel: string) {
+  async function balance() {
+    const { channels } = await rpc<{ channels: Channel[] }>(tutor, "list_channels", { pubkey: hubKey });
+    const channel = channels.find(row => row.channel_id === tutorChannel);
+    if (!channel) throw new Error("Tutor channel unavailable");
+    return BigInt(channel.local_balance);
+  }
+  const previous = await balance();
+  const start = performance.now();
+  const { payment_hash } = await rpc<{ payment_hash: string }>(student, "send_payment", {
+    target_pubkey: tutorKey,
+    amount,
+    keysend: true,
     ...paymentLimit,
   });
-}
-
-async function onePayment(student: Page, tutor: Page) {
-  const start = performance.now();
-  const preimage = "0x" + Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
-  const invoice = await rpc<{ invoice_address: string }>(tutor, "new_invoice", {
-    amount,
-    currency: "Fibt",
-    expiry: "0x258",
-    payment_preimage: preimage,
-  });
-  const { payment_hash } = await send(student, invoice.invoice_address);
+  let last = "";
   const payment = await waitFor(async () => {
     const status = await rpc<{ status: string; fee: string }>(student, "get_payment", { payment_hash });
+    last = status.status;
     return /^(created|inflight)$/i.test(status.status) ? false : status;
-  }, 4_800);
-  const received = await rpc<{ status: string }>(tutor, "get_invoice", { payment_hash });
-  return { hash: payment_hash, payer: payment.status, receiver: received.status,
+  }, 7_500).catch(error => {
+    throw new Error("Payment " + payment_hash + " ended observation in " + last, { cause: error });
+  });
+  const received = await waitFor(async () => (await balance()) - previous >= BigInt(amount) || false, 2_500);
+  return { hash: payment_hash, payer: payment.status, receiver: received ? "Paid" : "Unconfirmed",
     fee: payment.fee, latencyMs: Math.round(performance.now() - start) };
 }
 
@@ -289,6 +292,11 @@ async function startStudy() {
     }
   }, 45_000);
 
+  const baselineCount = Number(process.env.LESSONFARE_BASELINE ?? 0);
+  if (!Number.isInteger(baselineCount) || baselineCount < 0 || baselineCount > 500) {
+    throw new Error("LESSONFARE_BASELINE must be between 0 and 500");
+  }
+
   let studentBeat = performance.now();
   let tutorBeat = studentBeat;
   const beat = setInterval(() => {
@@ -307,7 +315,7 @@ async function startStudy() {
       const relay = sample % 2 ? tutorRelay : studentRelay;
       const channel = sample % 2 ? tutorChannel : studentChannel;
       if (!canPay()) throw new Error("Positive control failed before cut");
-      const before = await onePayment(student.page, tutor.page);
+      const before = await onePayment(student.page, tutor.page, tutor.pubkey, tutorChannel);
       if (!/^success$/i.test(before.payer) || !/^paid$/i.test(before.receiver)) {
         throw new Error("Payment was not confirmed on both sides " + JSON.stringify(before));
       }
@@ -330,7 +338,7 @@ async function startStudy() {
       await rpc(dropped.page, "connect_peer", { address: dropped.multiaddr, save: true });
       await waitFor(async () => canPay() ? true : false, 20_000);
       const afterCut = (await getChannels(dropped.pubkey)).channels.find(row => row.channel_id === channel);
-      const after = await onePayment(student.page, tutor.page).catch(error => ({ error: String(error) }));
+      const after = await onePayment(student.page, tutor.page, tutor.pubkey, tutorChannel).catch(error => ({ error: String(error) }));
       const result = {
         sample: sample + 1, duration, dropped: dropped === student ? "student" : "tutor",
         channel, noTlcInFlight, blocked, state: afterCut?.state, before, after,
@@ -341,6 +349,25 @@ async function startStudy() {
       if (!("payer" in after) || !/^success$/i.test(after.payer) || !/^paid$/i.test(after.receiver)) break;
     }
     if (!settled || samples.length !== 20) throw new Error("Outage run stopped early");
+
+    if (baselineCount) {
+      const rows = [];
+      for (let i = 0; i < baselineCount; i++) {
+        if (!canPay()) throw new Error("The heartbeat gate stopped the latency run");
+        const row = await onePayment(student.page, tutor.page, tutor.pubkey, tutorChannel);
+        if (!/^success$/i.test(row.payer) || !/^paid$/i.test(row.receiver)) {
+          throw new Error("Payment failed during the latency run: " + JSON.stringify(row));
+        }
+        rows.push(row);
+        if (rows.length % 50 === 0 || rows.length === baselineCount) {
+          const latency = rows.map(row => row.latencyMs).sort((a, b) => a - b);
+          const p50 = latency[Math.ceil(latency.length * .5) - 1];
+          const p95 = latency[Math.ceil(latency.length * .95) - 1];
+          await Bun.write("test-results/baseline.json", JSON.stringify({ p50, p95, rows }, null, 2) + "\n");
+          console.log("latency", JSON.stringify({ settled: rows.length, p50, p95 }));
+        }
+      }
+    }
   } finally {
     clearInterval(beat);
     for (const [wallet, channel] of [[student, studentChannel], [tutor, tutorChannel]] as const) {

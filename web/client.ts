@@ -47,6 +47,16 @@ export async function unlock(progress: (text: string) => void) {
   return { session, wallet };
 }
 
+export async function waitForHub(wallet: Wallet, timeout = 18_000) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    if (await wallet.hubConnected()) return;
+    await wallet.connect().catch(() => undefined);
+    await pause(800);
+  }
+  throw new Error("Your payment account could not reconnect. Try again in a moment.");
+}
+
 export async function channel(wallet: Wallet) {
   const { channels } = await wallet.rpc<{ channels: Channel[] }>("list_channels", { include_closed: true });
   return channels.find(row => row.state.state_name === "ChannelReady") ?? null;

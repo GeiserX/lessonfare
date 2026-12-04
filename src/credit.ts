@@ -136,10 +136,6 @@ export function requestCredit(account: Account, ip: string, topUp: boolean) {
     const channel = (await channelsFor(account.pubkey)).find(row => row.state.state_name === "ChannelReady");
     if (!channel) throw new CreditError("Wait for your payment account to finish opening.");
     if (!creditEnabled()) throw new CreditError("Demo credit is unavailable right now.");
-    if (Number(channel.remote_balance) > 2 * 100_000_000) {
-      if (!topUp) return { phase: "complete" };
-      throw new CreditError("You can add demo credit when your balance falls below 2 CKB.");
-    }
     const kind = topUp ? "topup" : "credit";
     const latest = db.query<Sponsor, [string]>(`
       SELECT id, tx_hash, signed_tx, status FROM sponsor WHERE pubkey = ?
@@ -157,6 +153,11 @@ export function requestCredit(account: Account, ip: string, topUp: boolean) {
       return { phase: status === "success" ? "complete" : "failed" };
     }
     if (!topUp && latest && latest.status === "complete") return { phase: "complete" };
+
+    if (Number(channel.remote_balance) >= 2 * 100_000_000) {
+      if (!topUp) return { phase: "complete" };
+      throw new CreditError("You can add demo credit when your balance falls below 2 CKB.");
+    }
 
     const id = reserve(account, ip, kind);
     const payment = await sendCredit(account.pubkey);

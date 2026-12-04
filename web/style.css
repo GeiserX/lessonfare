@@ -84,3 +84,5 @@ summary { cursor: pointer; }
   .videos { grid-template-columns: 1fr 1fr; }
   .fields { grid-template-columns: 1fr; }
 }
+.meter-state { display: flex; align-items: center; gap: .65rem; }
+#free-clock { color: var(--muted); font-variant-numeric: tabular-nums; }
