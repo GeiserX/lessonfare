@@ -22,19 +22,25 @@ type SavedBrowser = {
 };
 const saveBrowserFixtures: (() => Promise<void>)[] = [];
 const proxyHosts = [new URL(site).hostname, "fiber-hub.geiser.cloud", "testnet.ckbapp.dev"];
-const tutorTransport = await transport(proxyHosts);
-const studentTransport = await transport(proxyHosts);
+const ingress = process.env.LESSONFARE_TEST_INGRESS;
+const overrides = ingress ? { [proxyHosts[0]]: ingress, [proxyHosts[1]]: ingress } : {};
+const tutorTransport = await transport(proxyHosts, overrides);
+const studentTransport = await transport(proxyHosts, overrides);
 const drops = Number(process.env.LESSONFARE_DROPS ?? "1");
 if (!Number.isInteger(drops) || drops < 0 || drops > 20) throw new Error("Choose 0 to 20 outages");
-const launched = await chromium.launchServer({
-  host: "127.0.0.1",
+const launchOptions = {
   args: [
     "--use-fake-ui-for-media-stream",
     "--use-fake-device-for-media-stream",
     "--autoplay-policy=no-user-gesture-required",
   ],
-});
-const browser = await chromium.connect(launched.wsEndpoint());
+};
+if (ingress) {
+  launchOptions.args.push("--host-resolver-rules=MAP " + proxyHosts[0] + " " + ingress +
+    ", MAP " + proxyHosts[1] + " " + ingress);
+}
+const launched = holdOnFailure ? await chromium.launchServer({ host: "127.0.0.1", ...launchOptions }) : null;
+const browser = launched ? await chromium.connect(launched.wsEndpoint()) : await chromium.launch(launchOptions);
 
 async function open(role: "tutor" | "student", proxy: Awaited<ReturnType<typeof transport>>): Promise<{
   context: BrowserContext;
@@ -155,7 +161,7 @@ try {
       await student.page.getByLabel("Your display name").fill("Ada");
       await student.page.getByRole("button", { name: "Continue with passkey" }).click();
     }
-    await student.page.getByRole("button", { name: "Get 10 test CKB and request lesson" }).click({ timeout: 190_000 });
+    await student.page.getByRole("button", { name: /^(Get 10 test CKB and request lesson|Request lesson)$/i }).click({ timeout: 190_000 });
     await tutor.page.getByRole("button", { name: "Accept lesson" }).click({ timeout: 35_000 });
     console.log("lesson accepted");
     await awaitText(tutor.page, "#call-status", "Payments live", 60_000);
@@ -165,6 +171,43 @@ try {
         const video = document.querySelector<HTMLVideoElement>("#remote-video");
         return video?.srcObject instanceof MediaStream && video.readyState >= 2 && video.videoWidth > 0;
       }, undefined, { timeout: 15_000 });
+    }
+    if (process.env.LESSONFARE_MEASURE_CADENCE === "1") {
+      const cadence = await tutor.page.evaluate(async () => {
+        const status = document.querySelector("#call-status")!;
+        const clock = document.querySelector("#paid-time")!;
+        const readings: { paidSeconds: number; at: number }[] = [];
+        const interruptions: { state: string; at: number }[] = [];
+        const recordTime = () => {
+          const [minutes, seconds] = clock.textContent!.split(":").map(Number);
+          const paidSeconds = minutes * 60 + seconds;
+          if (readings.at(-1)?.paidSeconds !== paidSeconds) readings.push({ paidSeconds, at: performance.now() });
+        };
+        const observer = new MutationObserver(recordTime);
+        const states = new MutationObserver(() => {
+          if (status.textContent !== "Payments live") interruptions.push({ state: status.textContent!, at: performance.now() });
+        });
+        observer.observe(clock, { childList: true, characterData: true, subtree: true });
+        states.observe(status, { childList: true, characterData: true, subtree: true });
+        recordTime();
+        await new Promise<void>(resolve => {
+          const wait = setInterval(() => {
+            if (readings.length < 9 && performance.now() - readings[0].at < 48_000) return;
+            clearInterval(wait);
+            resolve();
+          }, 100);
+        });
+        observer.disconnect();
+        states.disconnect();
+        return { readings, interruptions };
+      });
+      const first = cadence.readings[2];
+      const last = cadence.readings.at(-1);
+      const paidToWall = first && last && last.at > first.at
+        ? (last.paidSeconds - first.paidSeconds) * 1_000 / (last.at - first.at) : 0;
+      await Bun.write(directory + "/cadence.json", JSON.stringify({ ...cadence, paidToWall }, null, 2) + "\n");
+      console.log("steady paid/wall ratio", paidToWall, "interruptions", cadence.interruptions.length);
+      if (paidToWall < .98 || cadence.interruptions.length) throw new Error("Steady lesson payments fell behind");
     }
     await student.page.screenshot({ path: directory + "/lesson-student.png" });
     await tutor.page.screenshot({ path: directory + "/lesson-tutor.png" });
@@ -238,7 +281,7 @@ try {
     console.log("Browser state", index, detail.slice(0, 650));
     await page.screenshot({ path: directory + "/failure-" + index + ".png" }).catch(() => undefined);
   }
-  if (holdOnFailure) {
+  if (launched) {
     await writeFile(directory + "/browser-checkpoint", launched.wsEndpoint(), { mode: 0o600 });
     console.error("Browser checkpoint is available on the test machine for four minutes.");
     await Bun.sleep(240_000);
@@ -247,7 +290,7 @@ try {
 } finally {
   for (const save of saveBrowserFixtures) await save().catch(() => undefined);
   await browser.close();
-  await launched.close();
+  await launched?.close();
   studentTransport.close();
   tutorTransport.close();
 }

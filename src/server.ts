@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { api, isSameOrigin, json } from "./api.ts";
 import { accountFor } from "./auth.ts";
 import { signalling, type SignalData } from "./lessons.ts";
+import { startMaintenance } from "./maintenance.ts";
 
 const dist = resolve(process.env.LESSONFARE_DIST ?? "dist");
 const headers = {
@@ -44,7 +45,7 @@ Bun.serve<SignalData>({
     }
 
     const asset = /^\/assets\/[\w.-]+$/.test(path);
-    const page = /^\/(?:teach|join|t\/[a-z0-9-]+|r\/[a-z0-9-]+)?$/.test(path);
+    const page = /^\/(?:teach|join|demo|t\/[a-z0-9-]+|r\/[a-z0-9-]+)?$/.test(path);
     if (!asset && !page) return new Response("Page not found", { status: 404, headers });
 
     const file = Bun.file(dist + (asset ? path : "/index.html"));
@@ -64,3 +65,4 @@ Bun.serve<SignalData>({
     });
   },
 });
+startMaintenance();

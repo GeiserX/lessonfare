@@ -12,7 +12,11 @@ const HUB_FUNDING = "0xba43b7400";
 
 export type Channel = {
   channel_id: string;
+  pubkey: string;
   created_at: string;
+  enabled: boolean;
+  pending_tlcs: unknown[];
+  funding_udt_type_script?: unknown;
   local_balance: string;
   remote_balance: string;
   state: { state_name: string; state_flags?: string };
@@ -85,18 +89,48 @@ export function creditEnabled() {
   return treasury !== null;
 }
 
-export async function walletContribution(funding: Funding) {
+async function spendableCapacity(lock: ccc.Script, limit?: bigint) {
   let balance = 0n;
   for await (const input of chain.findCellsOnChain({
-    script: funding.lock,
+    script: lock,
     scriptType: "lock",
     scriptSearchMode: "exact",
     filter: { outputDataLenRange: [0, 1] },
   })) {
     balance += input.cellOutput.capacity;
-    if (balance >= MIN_WALLET_CAPACITY + BigInt(DEMO_AMOUNT)) return "0x28fa6ae00";
+    if (limit !== undefined && balance >= limit) break;
   }
+  return balance;
+}
+
+export async function walletContribution(funding: Funding) {
+  const withCredit = MIN_WALLET_CAPACITY + BigInt(DEMO_AMOUNT);
+  const balance = await spendableCapacity(funding.lock, withCredit);
+  if (balance >= withCredit) return "0x28fa6ae00";
   return balance >= MIN_WALLET_CAPACITY ? "0x2540be400" : null;
+}
+
+export async function fundingBalances() {
+  const script = await hubFundingScript();
+  const hubLock = ccc.Script.from({ codeHash: script.code_hash, hashType: script.hash_type, args: script.args });
+  const treasuryAddress = await treasury?.getRecommendedAddressObj();
+  const [hub, sponsor] = await Promise.all([
+    spendableCapacity(hubLock),
+    treasuryAddress ? spendableCapacity(treasuryAddress.script) : null,
+  ]);
+  return [
+    { wallet: "hub", address: ccc.Address.fromScript(hubLock, chain).toString(), balance: hub },
+    ...(treasuryAddress && sponsor !== null
+      ? [{ wallet: "treasury", address: treasuryAddress.toString(), balance: sponsor }]
+      : []),
+  ];
+}
+
+export async function hubFundingScript() {
+  const { default_funding_lock_script } = await hubRpc<{
+    default_funding_lock_script: { code_hash: string; hash_type: ccc.HashType; args: string };
+  }>("node_info");
+  return default_funding_lock_script;
 }
 
 export async function grant(funding: Funding, saveBeforeBroadcast: (hash: string, tx: string) => void) {
@@ -124,12 +158,12 @@ export async function grantStatus(hash: string) {
   return tx?.status;
 }
 
-export function openChannel(pubkey: string, tutor: boolean) {
+export function openChannel(pubkey: string) {
   return hubRpc<{ temporary_channel_id: string }>("open_channel", {
     pubkey,
     funding_amount: HUB_FUNDING,
     public: true,
-    tlc_fee_proportional_millionths: tutor ? "0x4e20" : "0x3e8",
+    tlc_fee_proportional_millionths: "0x4e20",
   });
 }
 

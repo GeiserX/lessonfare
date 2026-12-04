@@ -3,7 +3,7 @@ import {
   channelsFor, creditEnabled, grant, grantStatus, hubRpc, openChannel,
   prepareFunding, rebroadcast, sendCredit, walletContribution, type Channel,
 } from "./hub.ts";
-import { type Account, db, findTutor } from "./store.ts";
+import { type Account, db } from "./store.ts";
 
 const budget = {
   initialGrantsPerAccount: 1,
@@ -15,6 +15,9 @@ const budget = {
   creditsPerDay: 200,
   judgeGrantsPerDay: 60,
   judgeCreditsPerDay: 120,
+  openingsPerIpPerDay: 30,
+  openingsPerDay: 150,
+  judgeOpeningsPerDay: 80,
 };
 const judgeCodeFile = process.env.LESSONFARE_JUDGE_CODE_FILE;
 const judgeCode = judgeCodeFile ? (await Bun.file(judgeCodeFile).text()).trim() : "";
@@ -34,6 +37,13 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS judge_account (
     pubkey TEXT PRIMARY KEY REFERENCES account(pubkey)
   );
+  CREATE TABLE IF NOT EXISTS channel_budget (
+    pubkey TEXT NOT NULL REFERENCES account(pubkey),
+    day INTEGER NOT NULL,
+    ip_hash TEXT NOT NULL,
+    pool TEXT NOT NULL,
+    PRIMARY KEY (pubkey, day)
+  );
 `);
 const sponsorColumns = db.query<{ name: string }, []>("PRAGMA table_info(sponsor)").all();
 if (!sponsorColumns.some(column => column.name === "pool")) {
@@ -52,12 +62,36 @@ export function redeemJudgeCode(account: Account, code: unknown) {
   db.query("INSERT OR IGNORE INTO judge_account(pubkey) VALUES (?)").run(account.pubkey);
 }
 
-function reserve(account: Account, ip: string, kind: Kind) {
+function fundingPool(pubkey: string) {
+  return db.query("SELECT 1 FROM judge_account WHERE pubkey = ?").get(pubkey) ? "judge" : "public";
+}
+
+function quotaDay(ip: string) {
   const now = Date.now();
   const day = now - now % 86_400_000;
-  const ipHash = createHash("sha256").update(String(day) + ":" + ip).digest("hex");
-  const judge = Boolean(db.query("SELECT 1 FROM judge_account WHERE pubkey = ?").get(account.pubkey));
-  const pool = judge ? "judge" : "public";
+  return { now, day, ipHash: hash(String(day) + ":" + ip).toString("hex") };
+}
+
+function reserveChannel(pubkey: string, ip: string) {
+  const { day, ipHash } = quotaDay(ip);
+  const pool = fundingPool(pubkey);
+  if (db.query("SELECT 1 FROM channel_budget WHERE pubkey = ? AND day = ?").get(pubkey, day)) return;
+  const { total, source } = db.query<{ total: number; source: number }, [string, number, string]>(`
+    SELECT count(*) AS total, coalesce(sum(ip_hash = ?), 0) AS source
+    FROM channel_budget WHERE day = ? AND pool = ?
+  `).get(ipHash, day, pool)!;
+  if (pool === "judge" ? total >= budget.judgeOpeningsPerDay
+      : total >= budget.openingsPerDay || source >= budget.openingsPerIpPerDay) {
+    throw new CreditError("The payment account limit for today has been reached.", "opening_limit");
+  }
+  db.query("INSERT INTO channel_budget(pubkey, day, ip_hash, pool) VALUES (?, ?, ?, ?)")
+    .run(pubkey, day, ipHash, pool);
+}
+
+function reserve(account: Account, ip: string, kind: Kind) {
+  const { now, day, ipHash } = quotaDay(ip);
+  const pool = fundingPool(account.pubkey);
+  const judge = pool === "judge";
   const coins = kind === "initial" || kind === "recovery";
   const total = db.query<{ total: number; source: number }, [string, number, number, string]>(`
     SELECT count(*) AS total, coalesce(sum(CASE WHEN ip_hash=? THEN 1 ELSE 0 END), 0) AS source
@@ -116,6 +150,9 @@ export async function requestChannel(account: Account, ip: string) {
       db.query("DELETE FROM opening WHERE pubkey = ?").run(account.pubkey);
       return { phase: "ready", closed, balance: Number(BigInt(ready.remote_balance)) };
     }
+    if (channels.some(channel => channel.state.state_name === "ShuttingDown")) {
+      return { phase: "connecting", closed };
+    }
 
     const funding = prepareFunding(account.funding_key);
     if (!creditEnabled()) throw new CreditError("New payment accounts are unavailable right now.");
@@ -173,7 +210,8 @@ export async function requestChannel(account: Account, ip: string) {
           db.query("DELETE FROM opening WHERE pubkey = ?").run(pubkey);
         }
       }
-      const result = await openChannel(account.pubkey, Boolean(findTutor(account.pubkey))).catch(error => {
+      reserveChannel(account.pubkey, ip);
+      const result = await openChannel(account.pubkey).catch(error => {
         if (/waiting for peer to send Init message/i.test(String(error))) return null;
         throw error;
       });
@@ -185,6 +223,7 @@ export async function requestChannel(account: Account, ip: string) {
 
     const sponsor = db.query("SELECT 1 FROM sponsor WHERE pubkey = ? AND kind = 'initial' AND status = 'complete'")
       .get(account.pubkey);
+    reserveChannel(account.pubkey, ip);
     const id = existing?.id ?? reserve(account, ip, closed || sponsor ? "recovery" : "initial");
     await grant(funding, (hash, tx) => {
       db.query("UPDATE sponsor SET tx_hash = ?, signed_tx = ?, status = 'broadcast' WHERE id = ?")
@@ -230,7 +269,7 @@ export function requestCredit(account: Account, ip: string, topUp: boolean) {
   });
 }
 
-function serialized<T>(operation: () => Promise<T>) {
+export function serialized<T>(operation: () => Promise<T>) {
   const next = queue.then(operation);
   queue = next.then(() => undefined, () => undefined);
   return next;

@@ -9,6 +9,9 @@ type Message = Record<string, unknown>;
 type Snapshot = { lesson: Lesson; peer: string; invoice: Invoice | null; connected: boolean; peerOnline: boolean; at: number };
 type Tick = { hash: string; sentAt: number; amount: number; fee: number; paid: boolean; received: boolean; failed: boolean };
 let wallet: Wallet;
+let signingIn: ReturnType<typeof unlock> | undefined;
+let openingAccount: ReturnType<typeof ensureChannel> | undefined;
+let accountProgress: { text: string; step: number } | undefined;
 let socket: Signal;
 let media: MediaStream;
 let call: Call | null = null;
@@ -22,6 +25,7 @@ function output(text: string) {
 }
 
 const fundingHelp = `
+  <progress id="account-progress" max="3" value="0" aria-label="Payment account setup" hidden></progress>
   <section id="funding-help" class="stack" hidden>
     <p>Send at least 172 test CKB to your account, then check again once the transfer confirms.</p>
     <label>Your testnet address<input id="funding-address" readonly></label>
@@ -119,13 +123,38 @@ function handleSocket(message: Message) {
 }
 
 async function signIn() {
-  const result = await unlock(output);
-  wallet = result.wallet;
-  socket?.close();
-  socket = new Signal(handleSocket, connected => {
-    if (!connected) call?.setLease(false);
+  signingIn ??= unlock(output).then(result => {
+    wallet = result.wallet;
+    socket = new Signal(handleSocket, connected => {
+      if (!connected) call?.setLease(false);
+    });
+    return result;
+  }).catch(error => {
+    signingIn = undefined;
+    throw error;
   });
-  return result.session;
+  return (await signingIn).session;
+}
+
+function drawAccountProgress() {
+  if (!accountProgress) return;
+  const bar = app.querySelector<HTMLProgressElement>("#account-progress");
+  if (bar) {
+    bar.value = accountProgress.step;
+    bar.hidden = false;
+    output(accountProgress.text);
+  }
+}
+
+function prepareAccount() {
+  openingAccount ??= (async () => {
+    await useJudgeCode();
+    return ensureChannel(wallet, (text, step) => {
+      accountProgress = { text, step };
+      drawAccountProgress();
+    });
+  })().finally(() => { openingAccount = undefined; });
+  return openingAccount;
 }
 
 function messageForMedia(error: unknown) {
@@ -195,6 +224,7 @@ export function teach() {
   app.innerHTML = `
     <section class="panel stack">
       <h1>Teach on LessonFare</h1>
+      <button type="button" class="quiet" id="setup-account">Start payment account setup</button>
       <form id="profile-form" class="stack">
         <label>Display name<input name="name" required maxlength="48" autocomplete="nickname"></label>
         <label>One-line introduction<input name="bio" maxlength="160" placeholder="Conversation practice for adults"></label>
@@ -208,14 +238,36 @@ export function teach() {
       </form>
       <button class="quiet" id="return">I already have a tutor page</button>
       <p id="progress" role="status"></p>
+      ${fundingHelp}
     </section>`;
   const form = app.querySelector<HTMLFormElement>("#profile-form")!;
   const button = form.querySelector<HTMLButtonElement>("button")!;
   const returnButton = app.querySelector<HTMLButtonElement>("#return")!;
+  const setupButton = app.querySelector<HTMLButtonElement>("#setup-account")!;
+  async function setupAccount() {
+    if (setupButton.disabled) return;
+    setupButton.disabled = true;
+    try {
+      await signIn();
+      await prepareAccount();
+      app.querySelector("#funding-help")?.setAttribute("hidden", "");
+    } catch (error) {
+      output(message(error));
+      showFundingHelp(error);
+    } finally {
+      setupButton.disabled = false;
+    }
+  }
+  setupButton.onclick = () => void setupAccount();
+  app.querySelector("#recheck-funding")?.addEventListener("click", () => void setupAccount());
   async function continueAsTutor(existing: boolean) {
     button.disabled = returnButton.disabled = true;
     try {
       const session = await signIn();
+      if (!existing) void prepareAccount().catch(error => {
+        output(message(error));
+        showFundingHelp(error);
+      });
       let tutor = session.tutor;
       if (!existing) {
         const fields = new FormData(form);
@@ -267,13 +319,13 @@ function tutorHome(tutor: Tutor) {
   });
   const available = app.querySelector<HTMLInputElement>("#available")!;
   available.checked = tutor.available;
+  drawAccountProgress();
   async function changeAvailability(desired: boolean) {
     if (available.disabled) return;
     available.disabled = true;
     try {
       if (desired) {
-        await useJudgeCode();
-        await ensureChannel(wallet, output);
+        await prepareAccount();
         app.querySelector("#funding-help")?.setAttribute("hidden", "");
       }
       await api("available", { available: desired });
@@ -418,14 +470,18 @@ export async function tutorCard(handle: string) {
       button.disabled = true;
       try {
         await signIn();
-        await useJudgeCode();
+        const account = prepareAccount();
+        void account.catch(error => {
+          output(message(error));
+          showFundingHelp(error);
+        });
         const device = app.querySelector<HTMLDivElement>("#device");
         if (!device) return;
         output("Check your camera and microphone while your account opens.");
         const stream = await getMedia();
         device.hidden = false;
         device.querySelector("video")!.srcObject = stream;
-        const { ready } = await ensureChannel(wallet, output);
+        const { ready } = await account;
         app.querySelector("#funding-help")?.setAttribute("hidden", "");
         const hasCredit = BigInt(ready.local_balance) >= BigInt(2 * BASE);
         button.textContent = hasCredit ? "Request lesson" : "Get 10 test CKB and request lesson";
@@ -456,6 +512,22 @@ export async function tutorCard(handle: string) {
   } catch {
     app.innerHTML = '<section class="panel stack"><h1>Tutor unavailable</h1><p>Check the link your tutor sent you.</p><a href="/join">Open a lesson link</a></section>';
   }
+}
+
+export async function demo() {
+  const { handle } = await api<{ handle: string | null }>("demo").catch(() => ({ handle: null }));
+  if (handle) {
+    await tutorCard(handle);
+    return;
+  }
+  app.innerHTML = `
+    <section class="panel stack">
+      <h1>Try a demo lesson</h1>
+      <p>The demo tutor is busy or offline. Check again in a moment.</p>
+      <button class="button" id="retry-demo">Check again</button>
+      <a href="/teach">Teach your own lesson</a>
+    </section>`;
+  app.querySelector("#retry-demo")?.addEventListener("click", () => void demo());
 }
 
 export async function showReceipt(id: string) {

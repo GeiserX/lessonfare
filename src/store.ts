@@ -13,7 +13,8 @@ db.exec(`
     funding_key TEXT NOT NULL,
     token_hash TEXT UNIQUE NOT NULL,
     expires_at INTEGER NOT NULL,
-    address TEXT NOT NULL
+    address TEXT NOT NULL,
+    last_seen INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS tutor (
     pubkey TEXT PRIMARY KEY REFERENCES account(pubkey),
@@ -74,6 +75,11 @@ db.exec(`
 
 const tutorColumns = db.query<{ name: string }, []>("PRAGMA table_info(tutor)").all();
 if (!tutorColumns.some(column => column.name === "photo")) db.exec("ALTER TABLE tutor ADD COLUMN photo TEXT");
+const accountColumns = db.query<{ name: string }, []>("PRAGMA table_info(account)").all();
+if (!accountColumns.some(column => column.name === "last_seen")) {
+  db.exec("ALTER TABLE account ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0");
+  db.query("UPDATE account SET last_seen = expires_at - ?").run(30 * 86_400_000);
+}
 const lessonColumns = db.query<{ name: string }, []>("PRAGMA table_info(lesson)").all();
 if (!lessonColumns.some(column => column.name === "paid_hold_at")) {
   db.exec("ALTER TABLE lesson ADD COLUMN paid_hold_at INTEGER");
@@ -84,6 +90,12 @@ export type Account = {
   funding_key: string;
   address: string;
 };
+
+export function touchAccount(pubkey: string) {
+  const now = Date.now();
+  db.query("UPDATE account SET last_seen = ? WHERE pubkey = ? AND last_seen < ?")
+    .run(now, pubkey, now - 30_000);
+}
 
 export type LessonRow = {
   id: string;

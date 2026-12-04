@@ -30,20 +30,18 @@ export async function openWallet(profile = "lessonfare", hub = HUB) {
   if (!fundingSecret) throw new Error("The passkey does not have a funding account.");
   const toHex = (value: Uint8Array) => value.toHex();
   const fundingKey = toHex(secp256k1.getPublicKey(fundingSecret));
-  await fiber.start(
-    config.toString({ lineWidth: 0 }),
-    fiberSecret,
-    fundingSecret,
-    undefined,
-    "error",
-    "/" + profile,
-  );
-
   function rpc<T>(method: string, params?: Record<string, unknown>): Promise<T> {
     return fiber.invokeCommand(method, params === undefined ? [] : [params]) as Promise<T>;
   }
 
-  const info = await rpc<{ pubkey: string; default_funding_lock_script: Script }>("node_info");
+  let info: { pubkey: string; default_funding_lock_script: Script };
+  try {
+    await fiber.start(config.toString({ lineWidth: 0 }), fiberSecret, fundingSecret, undefined, "error", "/" + profile);
+    info = await rpc("node_info");
+  } catch (error) {
+    await fiber.stop().catch(() => undefined);
+    throw error;
+  }
   const connect = () => rpc("connect_peer", { address: hub, save: true });
 
   return {

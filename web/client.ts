@@ -72,8 +72,9 @@ export async function channel(wallet: Wallet) {
   return channels.find(row => row.state.state_name === "ChannelReady") ?? null;
 }
 
-export async function ensureChannel(wallet: Wallet, progress: (text: string) => void, signal?: AbortSignal) {
+export async function ensureChannel(wallet: Wallet, progress: (text: string, step: number) => void, signal?: AbortSignal) {
   const accepted = new Set<string>();
+  progress("Connecting your payment account…", 1);
   await wallet.connect();
   const until = Date.now() + 185_000;
   let closed = false;
@@ -83,11 +84,16 @@ export async function ensureChannel(wallet: Wallet, progress: (text: string) => 
     closed ||= result.closed;
     if (result.phase === "ready") {
       const ready = await channel(wallet);
-      if (ready) return { ready, closed };
+      if (ready) {
+        progress("Your payment account is ready.", 3);
+        return { ready, closed };
+      }
     }
     progress(closed ? "Restoring your payment account…" : result.phase === "funding"
-      ? "Setting up your test money. This can take a minute."
-      : "Waiting for your payment account to open…");
+      ? "Confirming test funds. Allow about a minute for this step."
+      : result.phase === "connecting" ? "Connecting your payment account…"
+        : "Opening your payment account on the CKB test network. Allow about a minute.",
+    ["funding", "connecting"].includes(result.phase) ? 1 : 2);
     if (result.phase === "connecting") await wallet.connect().catch(() => undefined);
     if (result.phase === "accept" && result.temporaryId && !accepted.has(result.temporaryId)) {
       await wallet.rpc("accept_channel", {
@@ -116,6 +122,7 @@ export class Signal {
   private closed = false;
   private restart?: number;
   private delay = 300;
+  private readonly presence = window.setInterval(() => this.send({ type: "presence" }), 15_000);
 
   constructor(
     private readonly event: (message: Record<string, unknown>) => void,
@@ -154,6 +161,7 @@ export class Signal {
   close() {
     this.closed = true;
     window.clearTimeout(this.restart);
+    window.clearInterval(this.presence);
     this.socket?.close();
   }
 }

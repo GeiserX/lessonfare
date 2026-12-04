@@ -4,7 +4,7 @@ import { HASH, hubRpc } from "./hub.ts";
 import { tickAmount } from "./protocol.ts";
 import {
   type Account, type LessonRow, type TickRow, currentInvoice, db, findLesson, findTutor,
-  lessonView, roleFor, ticksFor,
+  lessonView, roleFor, ticksFor, touchAccount,
 } from "./store.ts";
 
 export type SignalData = { key: string };
@@ -212,6 +212,10 @@ export const signalling = {
       return;
     }
     const key = ws.data.key;
+    if (msg.type === "presence") {
+      touchAccount(key);
+      return;
+    }
     const row = typeof msg.id === "string" ? findLesson(msg.id) : null;
     if (!row) return;
     const role = roleFor(row, key);

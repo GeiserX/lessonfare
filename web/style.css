@@ -38,6 +38,8 @@ button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 .hero { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(15rem, 1fr); align-items: center; gap: clamp(2rem, 6vw, 6rem); }
 .hero > div > p { margin-top: 1.6rem; max-width: 34ch; font-size: 1.1rem; }
+.how-it-works { margin-top: clamp(2.5rem, 6vw, 5rem); border-top: 1px solid var(--line); padding-top: 1.5rem; }
+.how-it-works ol { display: grid; gap: .6rem; padding-left: 1.5rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.5rem; }
 .button, .quiet { display: inline-flex; align-items: center; justify-content: center; min-height: 2.8rem; border: 1px solid var(--accent); border-radius: .5rem; padding: .7rem 1.1rem; background: var(--accent); color: var(--ink); font-weight: 700; text-decoration: none; }
 .secondary, .quiet { background: transparent; color: var(--text); border-color: var(--line); }
@@ -80,6 +82,7 @@ figcaption { line-height: 1.8; color: var(--muted); }
 .ticks code { display: block; margin-top: .2rem; overflow-wrap: anywhere; }
 summary { cursor: pointer; }
 .small { font-size: .875rem; }
+#account-progress { width: 100%; accent-color: var(--accent); }
 @media (max-width: 500px) {
   .videos { grid-template-columns: 1fr 1fr; }
   .fields { grid-template-columns: 1fr; }

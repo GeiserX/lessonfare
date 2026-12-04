@@ -3,7 +3,7 @@ import { connect, type Socket } from "node:net";
 
 // The browser still verifies HTTPS against the real host. The test can drop
 // existing tunnels and reject reconnects without injecting code into the app.
-export async function transport(hosts: string[]) {
+export async function transport(hosts: string[], overrides: Record<string, string> = {}) {
   const streams = new Set<Socket>();
   let online = true;
   const server = createServer((_request, response) => response.writeHead(405).end());
@@ -19,7 +19,7 @@ export async function transport(hosts: string[]) {
       socket.destroy();
       return;
     }
-    const upstream = connect(443, target.hostname);
+    const upstream = connect(443, overrides[target.hostname] ?? target.hostname);
     streams.add(socket);
     streams.add(upstream);
     const close = () => {

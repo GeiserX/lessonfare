@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { addressFor, PUBKEY } from "./hub.ts";
 import { authMessage } from "./protocol.ts";
-import { type Account, db } from "./store.ts";
+import { type Account, db, touchAccount } from "./store.ts";
 
 const challenges = new Map<string, { at: number; ip: string }>();
 const sessionLife = 30 * 24 * 60 * 60 * 1_000;
@@ -45,13 +45,17 @@ export function authenticate(body: Record<string, unknown>, ip: string) {
     ON CONFLICT(pubkey) DO UPDATE SET token_hash = excluded.token_hash, expires_at = excluded.expires_at
     WHERE account.funding_key = excluded.funding_key
   `).run(pubkey, fundingKey, hash(token), Date.now() + sessionLife, account.address);
-  return result.changes ? { account, token, maxAge: sessionLife / 1000 } : null;
+  if (!result.changes) return null;
+  touchAccount(pubkey);
+  return { account, token, maxAge: sessionLife / 1000 };
 }
 
 export function accountFor(request: Request) {
   const token = request.headers.get("cookie")?.match(/(?:^|;\s*)lf_session=([a-f0-9]{64})(?:;|$)/)?.[1];
   if (!token) return null;
-  return db.query<Account, [string, number]>(`
+  const account = db.query<Account, [string, number]>(`
     SELECT pubkey, funding_key, address FROM account WHERE token_hash = ? AND expires_at > ?
   `).get(hash(token), Date.now());
+  if (account) touchAccount(account.pubkey);
+  return account;
 }

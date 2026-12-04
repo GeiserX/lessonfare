@@ -1,7 +1,7 @@
 import { accountFor, authenticate, challenge } from "./auth.ts";
 import { CreditError, redeemJudgeCode, requestChannel, requestCredit } from "./credit.ts";
 import { creditEnabled, routeTo } from "./hub.ts";
-import { available, incoming, receipt, results } from "./lessons.ts";
+import { available, current, incoming, receipt, results } from "./lessons.ts";
 import { BASE, type Tutor } from "./protocol.ts";
 import { db, findLesson, findTutor } from "./store.ts";
 
@@ -9,6 +9,7 @@ const SLUG = /^[a-z0-9-]{1,70}$/;
 const UUID = /^[0-9a-f-]{36}$/;
 const cookieName = "lf_session";
 const PHOTO = /^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/;
+const demoHandles = (process.env.LESSONFARE_DEMO_HANDLES ?? "").split(",").filter(value => SLUG.test(value));
 
 export function isSameOrigin(request: Request) {
   const target = process.env.LESSONFARE_ORIGIN ?? new URL(request.url).origin;
@@ -50,6 +51,13 @@ function handleFor(name: string) {
 
 export async function api(request: Request, path: string, ip: string): Promise<Response> {
   if (request.method === "GET") {
+    if (path === "/api/demo") {
+      for (const handle of demoHandles) {
+        const tutor = findTutor(handle, true);
+        if (tutor?.card.available && available(tutor.pubkey) && !current(tutor.pubkey)) return json({ handle });
+      }
+      return json({ handle: null });
+    }
     if (path.startsWith("/api/tutor/")) {
       const handle = path.slice("/api/tutor/".length);
       const tutor = SLUG.test(handle) ? findTutor(handle, true) : null;
