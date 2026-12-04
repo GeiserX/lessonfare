@@ -220,7 +220,7 @@ try {
   console.log("tutor account ready");
 
   if (process.env.LESSONFARE_CASH_OUT_ONLY === "1") {
-    await cashOut(tutor.page);
+    await cashOut(tutor.page, process.env.LESSONFARE_TEST_WITHDRAW_TO);
     await tutor.page.screenshot({ path: directory + "/cash-out.png" });
   } else {
     const student = await open("student", studentTransport);
