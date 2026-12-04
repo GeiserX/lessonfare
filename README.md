@@ -94,3 +94,8 @@ bun run start
 The app listens on `http://localhost:8786`. Local pages work without
 treasury funds. Funding and live payments need the Fiber hub and a testnet
 treasury. Use `localhost` for browser passkey tests.
+
+## License
+
+LessonFare is available under the GNU Affero General Public License,
+version 3 or any later version. See [LICENSE](LICENSE).
