@@ -77,7 +77,7 @@ await page.addInitScript(({ origin, seed }) => {
       drawing.fillText("Practise a greeting in English.", 84, 284);
       drawing.font = "26px system-ui";
       drawing.fillText("This is an automated lesson.", 84, 408);
-      if (video.readyState === "live") requestAnimationFrame(paint);
+      if (video.readyState === "live") setTimeout(paint, 125);
     };
     paint();
     return stream;

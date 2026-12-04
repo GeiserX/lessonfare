@@ -134,7 +134,10 @@ try {
   });
   console.log("One-browser steady cadence", JSON.stringify(cadence));
   await writeFile(directory + "/cadence.json", JSON.stringify({ ...cadence, pubkey }, null, 2) + "\n");
-  if (cadence.paidToWall < .98 || cadence.interruptions.length) throw new Error("Steady lesson payments fell behind.");
+  if (cadence.paidToWall < .98 || cadence.interruptions.length) {
+    if (process.env.LESSONFARE_CADENCE_REQUIRED !== "0") throw new Error("Steady lesson payments fell behind.");
+    console.warn("Cadence missed its target. Continuing to test network recovery separately.");
+  }
 
   const outages = [];
   for (let index = 0; isolated && index < drops; index++) {

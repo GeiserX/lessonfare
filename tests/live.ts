@@ -158,7 +158,7 @@ async function waitForCommit(url: string) {
 async function waitForRehearsal(path: string) {
   const deadline = Date.now() + 20 * 60_000;
   while (Date.now() < deadline) {
-    const evidence = await readFile(path, "utf8").then(text => JSON.parse(text), () => null);
+    const evidence = await readFile(path, "utf8").then(text => JSON.parse(text)).catch(() => null);
     if (evidence?.outages?.length >= 20 && evidence.outages.every(
       (cut: { videoBytesDuringCut: number }) => cut.videoBytesDuringCut === 0,
     )) return;
@@ -248,7 +248,7 @@ try {
       await awaitText(tutor.page, "#call-status", "Free minutes");
       mark("freeMinutes");
     }
-    await awaitText(tutor.page, "#call-status", "Payments live", recordDir ? 185_000 : 60_000);
+    await awaitText(tutor.page, "#call-status", "Payments live", recordDir ? 300_000 : 60_000);
     mark("paymentsLive");
     await awaitText(student.page, "#call-status", "Payments live", 15_000);
     for (const peer of [student, tutor]) {

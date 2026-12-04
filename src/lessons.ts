@@ -261,6 +261,9 @@ export const signalling = {
     const active = row.stage === "active";
     const recipient = role === "tutor" ? row.student_key : row.tutor_key;
     switch (msg.type) {
+      case "resume":
+        announce(row);
+        break;
       case "accept":
         if (role === "tutor" && row.stage === "waiting") {
           db.query("UPDATE lesson SET stage = 'active', started_at = ? WHERE id = ?").run(now, row.id);

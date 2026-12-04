@@ -187,6 +187,7 @@ export class Call {
   signallingChanged(connected: boolean) {
     if (connected) {
       if (this.reopenWallet) this.nextWalletCheck = 0;
+      this.send({ type: "resume" });
       return;
     }
     this.setLease(false);
