@@ -29,7 +29,7 @@ export function html(value: string | number) {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly code?: string) { super(message); }
+  constructor(message: string, readonly code?: string, readonly status?: number) { super(message); }
 }
 
 export async function api<T>(path: string, data?: object): Promise<T> {
@@ -40,7 +40,7 @@ export async function api<T>(path: string, data?: object): Promise<T> {
     signal: AbortSignal.timeout(18_000),
   } : { signal: AbortSignal.timeout(18_000) });
   const json = await response.json();
-  if (!response.ok) throw new ApiError(json.error ?? "Try again in a moment.", json.code);
+  if (!response.ok) throw new ApiError(json.error ?? "Try again in a moment.", json.code, response.status);
   return json;
 }
 
@@ -85,7 +85,17 @@ export async function ensureChannel(wallet: Wallet, progress: (text: string, ste
   let connectingSince: number | undefined;
   while (Date.now() < until) {
     signal?.throwIfAborted();
-    const result = await api<{ phase: string; temporaryId?: string; contribution?: string; closed: boolean }>("channel", {});
+    const result = await api<{ phase: string; temporaryId?: string; contribution?: string; closed: boolean }>(
+      "channel", {},
+    ).catch(error => {
+      if (error instanceof ApiError && error.status === 503) return null;
+      if (error instanceof TypeError || error instanceof DOMException && error.name === "TimeoutError") return null;
+      throw error;
+    });
+    if (!result) {
+      await pause(2_500);
+      continue;
+    }
     closed ||= result.closed;
     if (result.phase === "ready") {
       const ready = await channel(wallet);

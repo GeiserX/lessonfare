@@ -15,6 +15,11 @@ const withdrawTest = process.env.LESSONFARE_TEST_WITHDRAWAL === "1";
 const captureStarted = Date.now();
 const moments: Record<string, number> = {};
 function mark(event: string) { moments[event] = Date.now() - captureStarted; }
+async function recordBeat(event: string, ms: number) {
+  if (!recordDir) return;
+  mark(event);
+  await sleep(ms);
+}
 const holdOnFailure = process.env.LESSONFARE_HOLD_ON_FAILURE === "1";
 type VirtualCredential = {
   credentialId: string;
@@ -77,6 +82,38 @@ async function open(role: "tutor" | "student", proxy: Awaited<ReturnType<typeof 
   });
   const page = await context.newPage();
   mark(role + "Capture");
+  if (recordDir) await page.addInitScript(({ origin, role }) => {
+    if (location.origin !== origin) return;
+    const getMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async options => {
+      const stream = await getMedia({ audio: options?.audio, video: false });
+      if (!options?.video) return stream;
+      const canvas = document.createElement("canvas");
+      canvas.width = 960;
+      canvas.height = 540;
+      const drawing = canvas.getContext("2d")!;
+      const track = canvas.captureStream(12).getVideoTracks()[0];
+      stream.addTrack(track);
+      const started = Date.now();
+      const paint = () => {
+        if (track.readyState !== "live") return;
+        drawing.fillStyle = role === "tutor" ? "#282d21" : "#242c2e";
+        drawing.fillRect(0, 0, 960, 540);
+        drawing.fillStyle = "#dbefac";
+        drawing.font = "bold 64px system-ui";
+        drawing.fillText(role === "tutor" ? "Mira" : "Ada", 68, 206);
+        drawing.fillStyle = "#f7f4e8";
+        drawing.font = "36px system-ui";
+        drawing.fillText(role === "tutor" ? "English conversation" : "Conversation practice", 68, 280);
+        drawing.font = "24px system-ui";
+        drawing.fillText("Synthetic camera", 68, 438);
+        drawing.fillText(Math.floor((Date.now() - started) / 1_000) + " s", 792, 438);
+        setTimeout(paint, 125);
+      };
+      paint();
+      return stream;
+    };
+  }, { origin: site, role });
   const cdp = await context.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
@@ -173,6 +210,8 @@ async function cashOut(page: Page, recipient?: string) {
   await page.goto(site + "/teach");
   await page.getByRole("button", { name: "I already have a tutor page" }).click();
   await page.getByRole("button", { name: "View earnings and cash out" }).click({ timeout: 45_000 });
+  await page.getByRole("button", { name: "Cash out to your passkey account" }).waitFor();
+  await recordBeat("earnings", 6_000);
   page.once("dialog", dialog => void dialog.accept());
   await page.getByRole("button", { name: "Cash out to your passkey account" }).click({ timeout: 45_000 });
   const settlement = page.getByRole("link", { name: "Track settlement" });
@@ -181,6 +220,20 @@ async function cashOut(page: Page, recipient?: string) {
   if (recordDir) await page.screenshot({ path: join(recordDir, "cash-out.png") });
   const closeURL = (await settlement.getAttribute("href"))!;
   console.log("cash-out", closeURL);
+  if (recordDir) {
+    await sleep(4_000);
+    await waitForCommit(closeURL);
+    const [explorer] = await Promise.all([
+      page.context().waitForEvent("page"),
+      settlement.click(),
+    ]);
+    mark("explorerCapture");
+    await explorer.waitForLoadState("domcontentloaded");
+    await explorer.getByText("Transaction", { exact: true }).first().waitFor({ timeout: 25_000 });
+    await recordBeat("explorer", 11_000);
+    await explorer.screenshot({ path: join(recordDir, "explorer.png") });
+    await explorer.close();
+  }
   if (!recipient) return;
   await waitForCommit(closeURL);
   await page.getByRole("button", { name: "Back to your tutor page" }).click();
@@ -202,14 +255,16 @@ try {
   const tutor = await open("tutor", tutorTransport);
   await tutor.page.goto(site);
   if (recordDir) await tutor.page.screenshot({ path: join(recordDir, "landing.png") });
+  await recordBeat("landing", 6_000);
   if (!await tutor.page.evaluate(() => crossOriginIsolated)) throw new Error("Cross-origin isolation is disabled");
   await tutor.page.getByRole("link", { name: "I teach" }).click();
-  await tutor.page.getByLabel("Display name").fill("Lessons with Mira");
+  await tutor.page.getByLabel("Display name").fill(recordDir ? "Mira" : "Lessons with Mira");
   await tutor.page.getByLabel("Languages").fill("English");
   if (recordDir) {
     await tutor.page.getByLabel("Rate per minute in test CKB").fill(".20");
-    await tutor.page.getByLabel("Free first minutes").fill("2");
+    await tutor.page.getByLabel("Free first minutes").fill("1");
     await tutor.page.screenshot({ path: join(recordDir, "tutor-setup.png") });
+    await recordBeat("tutorForm", 9_000);
   }
   await tutor.page.getByRole("button", { name: "Create with passkey" }).click();
   await tutor.page.locator("#share-link").waitFor({ timeout: 45_000 });
@@ -218,6 +273,8 @@ try {
   if (recordDir) {
     await tutor.page.screenshot({ path: join(recordDir, "tutor-link.png") });
     await writeFile(join(recordDir, "lesson-link.txt"), link + "\n");
+    await tutor.page.getByRole("button", { name: "Copy link" }).click();
+    await recordBeat("tutorLink", 8_000);
   }
   await tutor.preFunding;
   await tutor.page.getByRole("checkbox", { name: "I'm available now" }).check();
@@ -235,10 +292,12 @@ try {
     void studentAddress?.catch(() => undefined);
     await student.page.goto(link);
     await student.page.getByLabel("Your display name").fill("Ada");
+    await recordBeat("studentCard", 8_000);
     await student.page.getByRole("button", { name: "Continue with passkey" }).click();
     if (recordDir) {
       await student.page.locator("#account-progress").waitFor({ timeout: 40_000 });
       await student.page.screenshot({ path: join(recordDir, "student-setup.png") });
+      mark("studentSetup");
     }
     if (student.preFunding) {
       await student.preFunding;
@@ -246,7 +305,10 @@ try {
       await student.page.getByLabel("Your display name").fill("Ada");
       await student.page.getByRole("button", { name: "Continue with passkey" }).click();
     }
-    await student.page.getByRole("button", { name: /^(Get 10 test CKB and request lesson|Request lesson)$/i }).click({ timeout: 190_000 });
+    const request = student.page.getByRole("button", { name: /^(Get 10 test CKB and request lesson|Request lesson)$/i });
+    await request.waitFor({ timeout: 190_000 });
+    await recordBeat("studentReady", 5_000);
+    await request.click({ timeout: 15_000 });
     await tutor.page.getByRole("button", { name: "Accept lesson" }).click({ timeout: 35_000 });
     console.log("lesson accepted");
     if (recordDir) {
@@ -262,6 +324,7 @@ try {
         return video?.srcObject instanceof MediaStream && video.readyState >= 2 && video.videoWidth > 0;
       }, undefined, { timeout: 15_000 });
     }
+    await recordBeat("steadyMeter", 36_000);
     if (process.env.LESSONFARE_MEASURE_CADENCE === "1") {
       const cadence = await tutor.page.evaluate(async () => {
         const status = document.querySelector("#call-status")!;
@@ -302,12 +365,14 @@ try {
     await student.page.screenshot({ path: directory + "/lesson-student.png" });
     await tutor.page.screenshot({ path: directory + "/lesson-tutor.png" });
     const paidBefore = await tutor.page.locator("#paid-time").textContent();
+    mark("manualPause");
     await tutor.page.getByRole("button", { name: "Pause", exact: true }).click();
     await awaitText(student.page, "#call-status", "Paused for a break");
     await new Promise(resolve => setTimeout(resolve, 7_000));
     const pausedPaid = await tutor.page.locator("#paid-time").textContent();
     if (pausedPaid !== paidBefore) throw new Error("The paid timer increased during a manual pause");
     await tutor.page.getByRole("button", { name: "Resume", exact: true }).click();
+    mark("manualResume");
     await tutor.page.waitForFunction(previous => document.querySelector("#paid-time")?.textContent !== previous,
       paidBefore, { timeout: 25_000 });
     console.log("payment resumed after break");
@@ -349,6 +414,7 @@ try {
     }
 
 
+    await recordBeat("endLesson", 10_000);
     await student.page.getByRole("button", { name: "End lesson" }).click();
     await Promise.all([
       tutor.page.waitForURL("**/r/*"),
@@ -363,6 +429,11 @@ try {
     }
     await tutor.page.screenshot({ path: directory + "/receipt.png" });
     console.log("shared receipt", tutor.page.url());
+    if (recordDir) {
+      await sleep(4_000);
+      await Promise.all([student.page, tutor.page].map(page => page.getByText("Show payments", { exact: true }).click()));
+      await recordBeat("receiptPayments", 9_000);
+    }
 
     await cashOut(tutor.page, studentAddress ? await studentAddress : undefined);
     await tutor.page.screenshot({ path: directory + "/cash-out.png" });

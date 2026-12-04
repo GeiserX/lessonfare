@@ -140,122 +140,133 @@ async function releaseStalledFunding(pubkey: string, channels: Channel[]) {
   return true;
 }
 
-export async function requestChannel(account: Account, ip: string) {
-  return serialized(async () => {
-    const channels = await fundingChannelsFor(account.pubkey);
-    const ready = channels.find(channel => channel.state.state_name === "ChannelReady");
-    const closed = channels.some(channel => /UNCOOPERATIVE|WAITING_ONCHAIN/i.test(
-      JSON.stringify(channel.state),
-    ));
-    if (ready) {
-      waitingForInit.delete(account.pubkey);
-      db.query("DELETE FROM opening WHERE pubkey = ?").run(account.pubkey);
-      return { phase: "ready", closed, balance: Number(BigInt(ready.remote_balance)) };
-    }
-    if (channels.some(channel => channel.state.state_name === "ShuttingDown")) {
+const openingRequests = new Map<string, ReturnType<typeof openAccountChannel>>();
+
+export function requestChannel(account: Account, ip: string) {
+  const pending = openingRequests.get(account.pubkey);
+  if (pending) return pending;
+  const next = openAccountChannel(account, ip).finally(() => openingRequests.delete(account.pubkey));
+  openingRequests.set(account.pubkey, next);
+  return next;
+}
+
+async function openAccountChannel(account: Account, ip: string) {
+  const channels = await fundingChannelsFor(account.pubkey);
+  const ready = channels.find(channel => channel.state.state_name === "ChannelReady");
+  const closed = channels.some(channel => /UNCOOPERATIVE|WAITING_ONCHAIN/i.test(
+    JSON.stringify(channel.state),
+  ));
+  if (ready) {
+    waitingForInit.delete(account.pubkey);
+    db.query("DELETE FROM opening WHERE pubkey = ?").run(account.pubkey);
+    return { phase: "ready", closed, balance: Number(BigInt(ready.remote_balance)) };
+  }
+  if (channels.some(channel => channel.state.state_name === "ShuttingDown")) {
+    return { phase: "opening", closed };
+  }
+
+  const funding = prepareFunding(account.funding_key);
+  if (!creditEnabled()) throw new CreditError("New payment accounts are unavailable right now.");
+  const pending = db.query<{ id: string; created_at: number; contribution: string }, [string]>(
+    "SELECT id, created_at, contribution FROM opening WHERE pubkey = ?",
+  ).get(account.pubkey);
+  const latestFailure = pending && channels.find(channel =>
+    Number(channel.created_at) >= pending.created_at - 3_000 &&
+    /FUNDING_ABORTED/i.test(channel.state.state_flags ?? ""));
+
+  const negotiating = channels.find(channel => /awaiting|negotiating|funding|signing/i.test(
+    channel.state.state_name,
+  ));
+  if (await releaseStalledFunding(account.pubkey, channels)) return { phase: "connecting", closed };
+
+  if (pending && !latestFailure && Date.now() - pending.created_at < 180_000) {
+    return { phase: "accept", temporaryId: pending.id, contribution: pending.contribution, closed };
+  }
+  if (negotiating) return { phase: "opening", closed };
+
+  if (pending) {
+    await hubRpc("abandon_channel", { channel_id: pending.id }).catch(() => undefined);
+    db.query("DELETE FROM opening WHERE pubkey = ?").run(account.pubkey);
+    if (latestFailure?.failure_detail?.includes("capacity not enough")) {
       return { phase: "opening", closed };
     }
+  }
 
-    const funding = prepareFunding(account.funding_key);
-    if (!creditEnabled()) throw new CreditError("New payment accounts are unavailable right now.");
-    const pending = db.query<{ id: string; created_at: number; contribution: string }, [string]>(
-      "SELECT id, created_at, contribution FROM opening WHERE pubkey = ?",
-    ).get(account.pubkey);
-    const latestFailure = pending && channels.find(channel =>
-      Number(channel.created_at) >= pending.created_at - 3_000 &&
-      /FUNDING_ABORTED/i.test(channel.state.state_flags ?? ""));
-    if (latestFailure?.failure_detail?.includes("capacity not enough")) {
-      throw new CreditError("Demo payment accounts are busy. Try again in a few minutes.");
+  const existing = db.query<Sponsor, [string]>(`
+    SELECT id, tx_hash, signed_tx, status FROM sponsor WHERE pubkey = ?
+    AND kind IN ('initial', 'recovery') AND status IN ('reserved', 'broadcast')
+    ORDER BY funded_at DESC LIMIT 1
+  `).get(account.pubkey);
+  if (existing?.tx_hash) {
+    const status = await grantStatus(existing.tx_hash);
+    if (status === "rejected") {
+      db.query("UPDATE sponsor SET status = 'reserved', tx_hash = NULL, signed_tx = NULL WHERE id = ?")
+        .run(existing.id);
+    } else if (status === "committed") {
+      db.query("UPDATE sponsor SET status = 'complete', signed_tx = NULL WHERE id = ?").run(existing.id);
+    } else {
+      if ((!status || status === "unknown") && existing.signed_tx) {
+        await rebroadcast(existing.signed_tx).catch(() => undefined);
+      }
+      return { phase: "funding", closed };
     }
+  }
 
-    const negotiating = channels.find(channel => /awaiting|negotiating|funding|signing/i.test(
-      channel.state.state_name,
-    ));
-    if (await releaseStalledFunding(account.pubkey, channels)) return { phase: "connecting", closed };
-
-    if (pending && !latestFailure && Date.now() - pending.created_at < 180_000) {
-      return { phase: "accept", temporaryId: pending.id, contribution: pending.contribution, closed };
-    }
-    if (negotiating) return { phase: "opening", closed };
-
-    if (pending) {
-      await hubRpc("abandon_channel", { channel_id: pending.id }).catch(() => undefined);
-      db.query("DELETE FROM opening WHERE pubkey = ?").run(account.pubkey);
-    }
-
-    const existing = db.query<Sponsor, [string]>(`
-      SELECT id, tx_hash, signed_tx, status FROM sponsor WHERE pubkey = ?
-      AND kind IN ('initial', 'recovery') AND status IN ('reserved', 'broadcast')
-      ORDER BY funded_at DESC LIMIT 1
-    `).get(account.pubkey);
-    if (existing?.tx_hash) {
-      const status = await grantStatus(existing.tx_hash);
-      if (status === "rejected") {
-        db.query("UPDATE sponsor SET status = 'reserved', tx_hash = NULL, signed_tx = NULL WHERE id = ?")
-          .run(existing.id);
-      } else if (status === "committed") {
-        db.query("UPDATE sponsor SET status = 'complete', signed_tx = NULL WHERE id = ?").run(existing.id);
-      } else {
-        if ((!status || status === "unknown") && existing.signed_tx) {
-          await rebroadcast(existing.signed_tx).catch(() => undefined);
-        }
-        return { phase: "funding", closed };
+  const contribution = await walletContribution(funding);
+  if (contribution) {
+    // An abandoned tab may leave the hub's spendable input reserved.
+    const stale = db.query<{ pubkey: string }, [number, string]>(`
+      SELECT pubkey FROM opening WHERE created_at < ? AND pubkey != ?
+    `).all(Date.now() - 75_000, account.pubkey);
+    for (const { pubkey } of stale) {
+      if (openingRequests.has(pubkey)) continue;
+      const other = await fundingChannelsFor(pubkey);
+      if (!await releaseStalledFunding(pubkey, other) &&
+          !other.some(row => /negotiating|collaborating|signing|awaiting/i.test(row.state.state_name))) {
+        db.query("DELETE FROM opening WHERE pubkey = ?").run(pubkey);
       }
     }
-
-    const contribution = await walletContribution(funding);
-    if (contribution) {
-      // An abandoned tab may leave the hub's spendable input reserved.
-      const stale = db.query<{ pubkey: string }, [number, string]>(`
-        SELECT pubkey FROM opening WHERE created_at < ? AND pubkey != ?
-      `).all(Date.now() - 75_000, account.pubkey);
-      for (const { pubkey } of stale) {
-        const other = await fundingChannelsFor(pubkey);
-        if (!await releaseStalledFunding(pubkey, other) &&
-            !other.some(row => /negotiating|collaborating|signing|awaiting/i.test(row.state.state_name))) {
-          db.query("DELETE FROM opening WHERE pubkey = ?").run(pubkey);
-        }
-      }
-      reserveChannel(account.pubkey, ip);
-      let result: Awaited<ReturnType<typeof openChannel>>;
-      try {
-        result = await openChannel(account.pubkey);
-        waitingForInit.delete(account.pubkey);
-      } catch (error) {
-        if (!/waiting for peer to send Init message/i.test(String(error))) throw error;
-        const now = Date.now();
-        for (const [key, at] of waitingForInit) {
-          if (now - at > 30_000) waitingForInit.delete(key);
-        }
-        const since = waitingForInit.get(account.pubkey);
-        if (since === undefined) waitingForInit.set(account.pubkey, now);
-        if (since === undefined || now - since < 4_000) return { phase: "connecting", closed };
-        waitingForInit.set(account.pubkey, now);
-        await hubRpc("disconnect_peer", { pubkey: account.pubkey }).catch(disconnectError => {
-          console.warn("Payment account handshake reset:", String(disconnectError));
-        });
-        return { phase: "reconnect", closed };
-      }
-      db.query("INSERT INTO opening(pubkey, id, created_at, contribution) VALUES (?, ?, ?, ?)")
-        .run(account.pubkey, result.temporary_channel_id, Date.now(), contribution);
-      return { phase: "accept", temporaryId: result.temporary_channel_id, contribution, closed };
-    }
-
-    const sponsor = db.query("SELECT 1 FROM sponsor WHERE pubkey = ? AND kind = 'initial' AND status = 'complete'")
-      .get(account.pubkey);
-    // Before the first channel, a confirmed grant still belongs to this passkey.
-    // Wait for the indexer to show it rather than sending another grant.
-    const previouslyFunded = channels.some(channel =>
-      /COOPERATIVE|WAITING_ONCHAIN/i.test(channel.state.state_flags ?? ""));
-    if (sponsor && !previouslyFunded) return { phase: "funding", closed };
     reserveChannel(account.pubkey, ip);
+    let result: Awaited<ReturnType<typeof openChannel>>;
+    try {
+      result = await openChannel(account.pubkey);
+      waitingForInit.delete(account.pubkey);
+    } catch (error) {
+      if (!/waiting for peer to send Init message/i.test(String(error))) throw error;
+      const now = Date.now();
+      for (const [key, at] of waitingForInit) {
+        if (now - at > 30_000) waitingForInit.delete(key);
+      }
+      const since = waitingForInit.get(account.pubkey);
+      if (since === undefined) waitingForInit.set(account.pubkey, now);
+      if (since === undefined || now - since < 4_000) return { phase: "connecting", closed };
+      waitingForInit.set(account.pubkey, now);
+      await hubRpc("disconnect_peer", { pubkey: account.pubkey }).catch(disconnectError => {
+        console.warn("Payment account handshake reset:", String(disconnectError));
+      });
+      return { phase: "reconnect", closed };
+    }
+    db.query("INSERT INTO opening(pubkey, id, created_at, contribution) VALUES (?, ?, ?, ?)")
+      .run(account.pubkey, result.temporary_channel_id, Date.now(), contribution);
+    return { phase: "accept", temporaryId: result.temporary_channel_id, contribution, closed };
+  }
+
+  const sponsor = db.query("SELECT 1 FROM sponsor WHERE pubkey = ? AND kind = 'initial' AND status = 'complete'")
+    .get(account.pubkey);
+  // Before the first channel, a confirmed grant still belongs to this passkey.
+  // Wait for the indexer to show it rather than sending another grant.
+  const previouslyFunded = channels.some(channel =>
+    /COOPERATIVE|WAITING_ONCHAIN/i.test(channel.state.state_flags ?? ""));
+  if (sponsor && !previouslyFunded) return { phase: "funding", closed };
+  reserveChannel(account.pubkey, ip);
+  await serialized(async () => {
     const id = existing?.id ?? reserve(account, ip, closed || sponsor ? "recovery" : "initial");
     await grant(funding, (hash, tx) => {
       db.query("UPDATE sponsor SET tx_hash = ?, signed_tx = ?, status = 'broadcast' WHERE id = ?")
         .run(hash, tx, id);
     });
-    return { phase: "funding", closed };
   });
+  return { phase: "funding", closed };
 }
 
 export function requestCredit(account: Account, ip: string, topUp: boolean) {

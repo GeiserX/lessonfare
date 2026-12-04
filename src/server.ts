@@ -72,6 +72,7 @@ async function demoVideo(request: Request, path: string) {
 Bun.serve<SignalData>({
   hostname: process.env.HOST ?? "127.0.0.1",
   port: Number(process.env.PORT ?? 8786),
+  idleTimeout: 20,
   maxRequestBodySize: 16_384,
   websocket: signalling,
   async fetch(request, server) {

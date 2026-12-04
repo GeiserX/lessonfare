@@ -49,19 +49,35 @@ trial fee. Cambly pays tutors $0.17 a minute and shows that conversation
 practice already sells by the minute. LessonFare charges 2% for the payment
 service. Tutors bring their own students and set their own rates.
 [Preply commission](https://help.preply.com/en/articles/4171383-preply-commission-model)
-[Teach on Cambly](https://tutorlanding.cambly.com/)
+[Cambly tutor rates](https://email-proxy.cambly.com/english/tutors)
 
-The first pilot starts with paid Fiber office hours in the CKB community.
-It then recruits tutors through English-teaching groups and referrals.
-Pilot measures include tutors who teach three or more paid lessons a week,
-repeat lessons per student and calls that resume after a drop.
+A minute of a proposed $10-an-hour lesson costs about $0.17. US card fees at
+Stripe start at 2.9% plus $0.30. US PayPal Checkout charges 3.49% plus
+$0.49 for a domestic USD payment. The fixed fees alone exceed the value
+of one minute. In our test, Fiber forwarded each 0.01 CKB payment for
+0.0002 CKB with no fixed fee per payment.
+[Stripe pricing](https://stripe.com/pricing)
+[PayPal merchant fees](https://www.paypal.com/us/business/paypal-business-fees)
+[Fiber payment measurements](docs/fiber.md#ckb-payments-measured-on-december-4)
+
+Real payouts depend on a supported route from USDI to local currency.
+The pilot will check a stablecoin conversion and a bank withdrawal
+through Busha in Nigeria and a Coins.ph withdrawal through InstaPay in
+the Philippines. Verification, supported networks and fees affect both
+routes. Coins.ph publishes a ₱5 InstaPay withdrawal fee.
+[Busha verification](https://support.busha.io/en/articles/2631291-how-do-i-verify-my-identity)
+[Coins.ph supported networks](https://support.coins.ph/hc/en-us/articles/6133146885529-What-are-the-supported-networks-per-token-in-Coins-ph)
+[Coins.ph InstaPay](https://support.coins.ph/hc/en-us/articles/360000544922-How-can-I-cash-out-through-InstaPay)
 
 ## Roadmap
 
-1. RUSD on testnet, then USDI on mainnet when liquidity and channel
-   monitoring are ready.
-2. Booking deposits, calendar links and payment on-ramps.
-3. Mobile apps and group lessons.
+1. January 2027. Run testnet office hours in the CKB community and try RUSD.
+2. February 2027. Recruit 10 tutors from one WhatsApp teaching group.
+   Measure lessons per week, repeat bookings and outage recovery.
+3. Q2 2027. Add USDI on mainnet if watchtower coverage, liquidity and
+   local cash-outs pass the pilot checks. Recruit through tutor referrals.
+4. Add booking deposits, calendar links and payment on-ramps.
+5. Add mobile apps and group lessons.
 
 ## Local development
 
