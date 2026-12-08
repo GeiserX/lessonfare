@@ -40,7 +40,7 @@ async function forward(request: Request, path: string) {
     signal: AbortSignal.timeout(20_000),
   }).catch(() => null);
   if (!reply) return Response.json({ error: "The LessonFare service did not answer. Try again shortly." },
-    { status: 502, headers });
+    { status: 503, headers });
   const response = new Response(reply.body, { status: reply.status, headers });
   for (const name of ["content-type", "cache-control"]) {
     const value = reply.headers.get(name);
