@@ -56,6 +56,8 @@ async function forward(request: Request, path: string) {
 Bun.serve<Relay>({
   hostname: "localhost",
   port,
+  // Funding requests can wait on the service for up to the browser's 18 second timeout.
+  idleTimeout: 30,
   maxRequestBodySize: 16_384,
   websocket: {
     open(socket) {
