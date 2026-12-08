@@ -8,6 +8,7 @@
     "dev": "vite --host localhost",
     "build": "vite build && bun build src/server.ts --target=bun --outfile=dist/server.js",
     "start": "bun src/server.ts",
+    "local": "vite build && bun src/local.ts",
     "check": "tsc --noEmit && bun test",
     "test:outages": "vite build --config tests/outages/vite.config.ts && bun tests/outages/run.ts"
   },

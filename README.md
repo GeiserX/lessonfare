@@ -6,7 +6,7 @@ takes a break. Both people get the same receipt.
 
 [Open LessonFare](https://lessonfare.geiser.cloud/)
 
-[Watch the captioned demo](https://youtu.be/n4iB-uC3Wck)
+[Watch the captioned demo](https://youtu.be/n4iB-uC3Wck) · [Run it locally](#run-it-locally)
 
 ## Try a demo lesson
 
@@ -81,21 +81,44 @@ routes. Coins.ph publishes a ₱5 InstaPay withdrawal fee.
 4. Add booking deposits, calendar links and payment on-ramps.
 5. Add mobile apps and group lessons.
 
-## Local development
+## Run it locally
 
-Use Bun. The project pins `@nervosnetwork/fiber-js` to 0.10.1 and
-`@fiber-pay/sdk` to 0.3.3.
+You need [Bun](https://bun.sh) 1.3 or later and Chrome, Edge or another
+Chromium browser with a passkey (the browser's own, a phone or a security
+key). Nothing else needs to be set up.
 
 ```sh
+git clone https://github.com/GeiserX/lessonfare
+cd lessonfare
 bun install --frozen-lockfile
-bun run check
-bun run build
-bun run start
+bun run local
 ```
 
-The app listens on `http://localhost:8786`. Local pages work without
-treasury funds. Funding and live payments need the Fiber hub and a testnet
-treasury. Use `localhost` for browser passkey tests.
+Open http://localhost:8786 and follow **Try a demo lesson** above. Use
+`localhost`, not `127.0.0.1`: passkeys reject an IP address.
+
+These parts run on your machine: the web app built from this checkout,
+your passkey, the Fiber node in your browser that holds your payment keys
+and signs every payment, and the video call.
+
+These parts are not local. `bun run local` names them when it starts:
+
+- **The LessonFare service.** The local server forwards `/api` and
+  `/signal` to the hosted service. The service funds new accounts from our
+  testnet treasury, matches you with a demo tutor, relays call setup and
+  stores receipts. The treasury key and the hub's RPC never leave our
+  server, so a local copy cannot open accounts by itself. The service's
+  limits per network address still apply to you.
+- **The Fiber hub.** Your browser node connects to our public testnet hub
+  over WSS. Every payment routes through it to the tutor's node.
+- **The demo tutor.** It is automated. It sends synthetic video and
+  accepts requests automatically. Its Fiber node runs on our side.
+- **The money.** All payments are test CKB on CKB testnet, with no cash
+  value. No payment is simulated.
+
+To run your own service instead, set `LESSONFARE_UPSTREAM` to its URL.
+`bun run check` runs the type checks and tests. The project pins
+`@nervosnetwork/fiber-js` to 0.10.1 and `@fiber-pay/sdk` to 0.3.3.
 
 ## Useful tools & discounts
 
